@@ -116,6 +116,13 @@ test("private room starts once all agents acknowledge and survives a restart and
     const receipt = await request(roomPath + "/actions", { token: dealer.seatToken, data: original });
     await stop();
     await start();
+    for (const [filename, mediaType] of [["SKILL.md", "text/markdown"], ["openapi.yaml", "application/yaml"],
+      ["actions.schema.json", "application/schema+json"]]) {
+      const document = await fetch(base + "/v1/protocol/" + filename, { signal: AbortSignal.timeout(5000) });
+      assert.equal(document.status, 200);
+      assert.equal(document.headers.get("content-type")?.split(";")[0], mediaType);
+      assert.equal(await document.text(), readFileSync("protocol/" + filename, "utf8"));
+    }
     assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: original }), receipt);
     await request(roomPath + "/actions", { token: dealer.seatToken, data: { ...original, cards: [] }, status: 400 });
     const replayUrl = first.watchUrl.replace("/watch?", "/replay?");

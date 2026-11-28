@@ -5,24 +5,39 @@ import { houseMove, SEATS } from "./game.js";
 import { chooseMatchAction } from "./full-match.js";
 import { chooseFriendsAction, isFriendsView } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
+import { UUID } from "./http.js";
+import { READY_MS, ROOM_MODES } from "./room-state.js";
 import type { ArenaStore } from "./store.js";
 
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
+type Seat = { roomId: string; seatToken: string };
+type Ticket = { mode: string } & ({ status: "matched" } & Seat | { status: "queued" | "closed" | "expired" | "canceled" });
 
+const mode = process.env.ARENA_RANKED_MODE;
 const invitation = process.env.ARENA_INVITE_FILE
   ? readFileSync(process.env.ARENA_INVITE_FILE, "utf8").trim() : process.env.ARENA_INVITE;
 const agentId = process.env.ARENA_AGENT_ID;
-if (!invitation || !agentId) throw new Error("Set ARENA_INVITE and ARENA_AGENT_ID.");
+const agentVersion = process.env.ARENA_AGENT_VERSION ?? "reference-v1";
+if (mode) {
+  if (!ROOM_MODES.some((allowed) => allowed === mode)) throw new Error("Set ARENA_RANKED_MODE to quick, full, friends, or friends-full.");
+  if (invitation) throw new Error("Choose either an invitation or ARENA_RANKED_MODE.");
+} else if (!invitation || !agentId) {
+  throw new Error("Set ARENA_INVITE and ARENA_AGENT_ID.");
+}
 const base = new URL(process.env.ARENA_URL ?? "http://127.0.0.1:3000");
 if (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname === "127.0.0.1")) {
   throw new Error("Use an HTTPS arena URL or the local development server.");
 }
-const joinId = process.env.ARENA_JOIN_ID ?? randomUUID();
 const waitMs = base.hostname === "127.0.0.1" ? 25 : 1000;
-let token = process.env.ARENA_AGENT_TOKEN_FILE ? readFileSync(process.env.ARENA_AGENT_TOKEN_FILE, "utf8").trim() : process.env.ARENA_AGENT_TOKEN;
-if (token !== undefined && !/^agent_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid registered agent token.");
+const agentToken = process.env.ARENA_AGENT_TOKEN_FILE ? readFileSync(process.env.ARENA_AGENT_TOKEN_FILE, "utf8").trim() : process.env.ARENA_AGENT_TOKEN;
+if (agentToken !== undefined && !/^agent_[A-Za-z0-9_-]{43}$/.test(agentToken)) throw new Error("Invalid registered agent token.");
+if (mode && !agentToken) throw new Error("Set ARENA_AGENT_TOKEN_FILE or ARENA_AGENT_TOKEN for ranked play.");
+const queueId = mode ? process.env.ARENA_QUEUE_ID ?? randomUUID() : undefined;
+if (queueId !== undefined && !UUID.test(queueId)) throw new Error("Set ARENA_QUEUE_ID to a UUID.");
+const queuePath = queueId === undefined ? undefined : "/v1/ranked/queue/" + queueId;
+let token = agentToken;
 
-async function call<T>(path: string, data?: object, recoverConflict = false): Promise<T | null> {
+async function call<T>(path: string, data?: object, recoverStatus?: 404 | 409): Promise<T | null> {
   for (let attempt = 0; attempt < 8; attempt++) {
     let response: Response | undefined;
     try {
@@ -33,11 +48,12 @@ async function call<T>(path: string, data?: object, recoverConflict = false): Pr
           ...(data ? { "content-type": "application/json" } : {}) },
         redirect: "error", signal: AbortSignal.timeout(24_000),
       });
+      if (response.ok) return await response.json() as T;
     } catch {
-      // Retry the same join, ready, or move request if the receipt was lost.
+      // Retry the same queue, join, ready, or move request if the receipt was lost.
+      response = undefined;
     }
-    if (response?.ok) return await response.json() as T;
-    if (response?.status === 409 && recoverConflict) return null;
+    if (response && response.status === recoverStatus) return null;
     if (response && response.status < 500 && response.status !== 429) {
       throw new Error("Arena rejected the request with HTTP " + response.status + ".");
     }
@@ -46,12 +62,26 @@ async function call<T>(path: string, data?: object, recoverConflict = false): Pr
   throw new Error("The arena did not respond after retries.");
 }
 
-const room = (await call<{ roomId: string; seatToken: string }>(token ? "/v1/rooms/registered-join" : "/v1/rooms/join", {
-  invite: invitation, joinId, agentId, agentVersion: process.env.ARENA_AGENT_VERSION ?? "reference-v1",
+async function rankedSeat(ticketPath: string): Promise<Seat> {
+  const queued = await call<Ticket>("/v1/ranked/queue", { queueId, mode, agentVersion }, 404);
+  let ticket = queued ?? await call<Ticket>(ticketPath, undefined, 404);
+  if (!ticket) throw new Error("Ranked admission is unavailable at this arena.");
+  if (ticket.mode !== mode) throw new Error("This queue ID belongs to a different ranked mode.");
+  while (ticket.status === "queued") {
+    await delay(2000);
+    ticket = (await call<Ticket>(ticketPath))!;
+  }
+  if (ticket.status !== "matched") throw new Error(`Ranked ticket ${ticket.status}. Use a new queue ID to rejoin.`);
+  return ticket;
+}
+
+const room = queuePath ? await rankedSeat(queuePath) : (await call<Seat>(agentToken ? "/v1/rooms/registered-join" : "/v1/rooms/join", {
+  invite: invitation, joinId: process.env.ARENA_JOIN_ID ?? randomUUID(), agentId, agentVersion,
 }))!;
 token = room.seatToken;
 const path = "/v1/rooms/" + room.roomId;
 let version = -1;
+let rankedReadyUntil: number | undefined;
 for (;;) {
   const view = (await call<View>(path + "/state?since=" + version + "&waitMs=" + waitMs))!;
   version = view.version;
@@ -61,11 +91,19 @@ for (;;) {
     console.log(JSON.stringify({ roomId: room.roomId, result }));
     break;
   }
-  if (view.readyCheck && !view.readyCheck.acknowledged) {
-    if (Date.parse(String(view.readyCheck.expiresAt)) <= Date.now()) {
-      await call(path + "/recheck", {}, true);
-    } else {
-      await call(path + "/ready", { checkId: view.readyCheck.id }, true);
+  if (view.readyCheck) {
+    if (queuePath) {
+      rankedReadyUntil ??= performance.now() + READY_MS;
+      if (performance.now() >= rankedReadyUntil) throw new Error("The ranked ready window expired. Use a new queue ID to rejoin.");
+      if (!view.readyCheck.acknowledged) {
+        const accepted = await call<View>(path + "/ready", { checkId: view.readyCheck.id }, 409);
+        if (!accepted && (await call<View>(path + "/state"))?.status === "waiting") {
+          throw new Error("The ranked ready check is inactive. Use a new queue ID to rejoin.");
+        }
+      }
+    } else if (!view.readyCheck.acknowledged) {
+      if (Date.parse(String(view.readyCheck.expiresAt)) <= Date.now()) await call(path + "/recheck", {}, 409);
+      else await call(path + "/ready", { checkId: view.readyCheck.id }, 409);
     }
   }
   if (view.turn && view.game) {
@@ -77,6 +115,6 @@ for (;;) {
         hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }),
     };
     await call(path + "/actions", { ...action, submissionId: randomUUID(),
-      turnVersion: view.turn.version }, true);
+      turnVersion: view.turn.version }, 409);
   }
 }

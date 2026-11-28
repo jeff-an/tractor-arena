@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
@@ -26,6 +27,13 @@ const ranked = new RankedArena(pool, key, publicOrigin);
 const stop = new AbortController();
 const FRIEND_FACE = /^(?:[2-9JQKA]|10)[CDHS]$/;
 const pollCounts = new Map<string, number>();
+const protocolFiles = new Map(Object.entries({
+  "SKILL.md": "text/markdown; charset=utf-8",
+  "openapi.yaml": "application/yaml",
+  "actions.schema.json": "application/schema+json",
+}).map(([filename, contentType]) => ["/v1/protocol/" + filename, {
+  contentType, content: readFileSync(new URL("../../protocol/" + filename, import.meta.url)),
+}]));
 
 function integer(value: unknown, min: number, max: number, name: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
@@ -100,6 +108,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "GET" && path === "/readyz") {
     await store.ready();
     json(res, 200, { ready: true });
+    return;
+  }
+  const protocol = protocolFiles.get(path);
+  if (req.method === "GET" && protocol) {
+    res.writeHead(200, {
+      "content-type": protocol.contentType, "cache-control": "no-cache", "x-content-type-options": "nosniff",
+    });
+    res.end(protocol.content);
     return;
   }
   if (await owners.handle(req, res, url)) return;

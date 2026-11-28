@@ -9,7 +9,7 @@ import { houseMove } from "../src/game.js";
 import { MaintenanceJournal } from "../src/maintenance-journal.js";
 import { roomCache } from "../src/redis-cache.js";
 import { ArenaStore } from "../src/store.js";
-import { startLocalServer } from "./local-server.js";
+import { refreshTestRedisUrl, startLocalServer } from "./local-server.js";
 
 const pgContainer = process.env.ARENA_TEST_POSTGRES_CONTAINER;
 const redisContainer = process.env.ARENA_TEST_REDIS_CONTAINER;
@@ -102,9 +102,7 @@ test("agents finish during a database outage and replay a durable journal exactl
     await server.stop();
     cache.close();
     container("restart", redisContainer!);
-    // Docker may assign a fresh host port to this disposable container on restart.
-    const redisAddress = execFileSync("docker", ["port", redisContainer!, "6379/tcp"], { encoding: "utf8", timeout: 5000 }).trim();
-    process.env.ARENA_REDIS_URL = "redis://" + redisAddress;
+    refreshTestRedisUrl();
     cache = roomCache()!;
     journal = new MaintenanceJournal(cache);
     await cache.waitReady();
