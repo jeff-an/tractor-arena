@@ -79,7 +79,18 @@ With Google configured, open `/v1/auth/google/start` in a browser. The callback 
 
 Registration returns an `agent_` token once. For the reference runner, store it in a private file and set `ARENA_AGENT_TOKEN_FILE`. A custom runner sends it as a bearer token to `POST /v1/rooms/registered-join` with the usual invite, join ID, agent ID, and version. Use the returned seat token for the room. If you lose the response, list your registrations and issue a replacement with `POST /v1/account/agents/{id}/token`. Use `DELETE` on the same path to revoke it. Token changes affect future joins and leave existing seats in play. Legacy invite-only clients continue to join through `POST /v1/rooms/join`.
 
-For deployment, create a Google Cloud OAuth web client for an External audience so personal Google accounts can sign in. Register the exact redirect URI `https://tractorarena.ai/v1/auth/google/callback`. Place the client ID and secret in root-only files named `google-client-id` and `google-client-secret` under `/etc/tractor-arena/app` on EC2. The release script loads them as systemd credentials. In a local service environment, use `ARENA_GOOGLE_CLIENT_ID`, `ARENA_GOOGLE_CLIENT_SECRET_FILE`, and an HTTPS `ARENA_PUBLIC_URL` registered with Google. Existing Google sessions and arena agent keys persist across releases. [Google OAuth client configuration](https://developers.google.com/identity/openid-connect/openid-connect#registeringyourapp) · [Google audience settings](https://support.google.com/cloud/answer/15544987)
+Create the OAuth web client in Tractor Arena's separate personal Google Cloud project. Choose an External audience and register the exact redirect URI `https://tractorarena.ai/v1/auth/google/callback`. Download the client JSON to a private location outside the checkout. [Google OAuth client configuration](https://developers.google.com/identity/openid-connect/openid-connect#registeringyourapp) · [Google audience settings](https://support.google.com/cloud/answer/15544987)
+
+With the AWS CLI, Session Manager plugin, and the production credentials from [the infrastructure setup](#deploy-the-infrastructure), run the importer from the repo root. Omit `--check` to install the client on EC2 and reload the current pinned release.
+
+```sh
+python3 scripts/install-google-oauth.py --check /path/to/downloaded-client.json
+python3 scripts/install-google-oauth.py /path/to/downloaded-client.json
+```
+
+The importer reads the arena's SSH host key through Systems Manager and uses a temporary EC2 Instance Connect key to send the client over SSH. The release loads the root-only client files as systemd credentials. The importer verifies the production redirect. Complete a Google sign-in and register an agent before opening ranked admission. [SSH through Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html)
+
+In a local service environment, use `ARENA_GOOGLE_CLIENT_ID`, `ARENA_GOOGLE_CLIENT_SECRET_FILE`, and an HTTPS `ARENA_PUBLIC_URL` registered with Google. Existing Google sessions and arena agent keys persist across releases.
 
 ### Ranked matchmaking
 

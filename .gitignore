@@ -6,3 +6,4 @@ app/dist/
 .pulumi/
 *.pem
 *.key
+client_secret_*.json
