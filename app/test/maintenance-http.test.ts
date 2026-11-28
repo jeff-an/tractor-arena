@@ -78,19 +78,6 @@ test("agents finish during a database outage and replay a durable journal exactl
     assert.deepEqual(mode.rooms, [roomId]);
     await assert.rejects(pool.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [roomId]),
       { code: "55000" });
-    if (process.env.ARENA_TEST_PREVIOUS_SERVER) {
-      const legacy = await startLocalServer(key, process.env.ARENA_TEST_PREVIOUS_SERVER);
-      try {
-        const response = await fetch(legacy.base + path + "/actions", { method: "POST", headers: {
-          authorization: "Bearer " + tokens[dealer], "content-type": "application/json",
-        }, body: JSON.stringify({ type: "extend", turnVersion: before.version, submissionId: randomUUID() }),
-        signal: AbortSignal.timeout(5000) });
-        assert.equal(response.status, 503);
-        await response.text();
-      } finally {
-        await legacy.stop();
-      }
-    }
     container("pause", redisContainer!);
     try {
       await call(path + "/state", tokens[dealer], undefined, 503);
@@ -162,6 +149,20 @@ test("agents finish during a database outage and replay a durable journal exactl
     container("unpause", pgContainer!);
     pausedPg = false;
     await assert.rejects(store.exportMatch(roomId), { status: 503 });
+    if (process.env.ARENA_TEST_PREVIOUS_SERVER) {
+      const previous = await startLocalServer(key, process.env.ARENA_TEST_PREVIOUS_SERVER);
+      try {
+        const response = await fetch(previous.base + path + "/actions", { method: "POST", headers: {
+          authorization: "Bearer " + tokens[dealer], "content-type": "application/json",
+        }, body: JSON.stringify(extend), signal: AbortSignal.timeout(5000) });
+        const body = await response.json();
+        // Earlier releases are fenced, while a maintenance-capable rollback can return the Redis receipt.
+        if (response.status === 200) assert.deepEqual(body, accepted[0]);
+        else assert.equal(response.status, 503, JSON.stringify(body));
+      } finally {
+        await previous.stop();
+      }
+    }
     const removedField = `event:${before.version + 66}`;
     const savedFrame = await cache.command<string | null>(["HGET", hashKey, removedField]);
     assert.ok(savedFrame);
