@@ -16,14 +16,15 @@ const key = randomBytes(32);
 const pool = makePool();
 const store = new ArenaStore(pool, key);
 const reference = [process.execPath, resolve("dist/src/runner.js")];
-const candidate = process.argv.slice(2);
+const full = process.argv[2] === "--full";
+const candidate = process.argv.slice(full ? 3 : 2);
 const companions = [1, 2, 3].map((i) => "arena-check-companion-" + i);
 const children: ChildProcess[] = [];
 let server: Awaited<ReturnType<typeof startLocalServer>> | undefined;
 const lifetime = new AbortController();
 
 try {
-  const { invite, roomId } = await store.createInvite();
+  const { invite, roomId } = await store.createInvite(full ? "full" : "quick");
   server = await startLocalServer(key);
   const runnerEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/^(ARENA_|DATABASE_URL|PG|AWS_|PULUMI_)/.test(name)));
@@ -45,8 +46,9 @@ try {
   });
   await Promise.race([
     Promise.all(agents),
-    delay(300_000, undefined, { signal: lifetime.signal }).then(() => {
-      throw new Error("The conformance deal did not finish within five minutes.");
+    delay(full ? 1_800_000 : 300_000, undefined, { signal: lifetime.signal }).then(() => {
+      throw new Error(full ? "The full-match check did not finish within thirty minutes."
+        : "The quick-deal check did not finish within five minutes.");
     }),
   ]);
   const game = await store.exportMatch(roomId);
@@ -54,7 +56,7 @@ try {
   const tested = roster.find(({ agentId }) => !companions.includes(agentId));
   if (roster.length !== 4 || !tested) throw new Error("The four seats did not join and acknowledge readiness.");
   if (game.events.some((event) => event.kind === "timeout")) {
-    throw new Error("An agent timed out. Every seat must finish the deal without a takeover.");
+    throw new Error("An agent timed out. Every seat must finish the check without a takeover.");
   }
   const moves = game.events.filter((event) => event.kind === "played" && event.payload.actor === tested.seat).length;
   if (!moves) throw new Error("The candidate did not submit a recorded move.");

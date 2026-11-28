@@ -21,8 +21,8 @@ test("private room starts once all agents acknowledge and survives a restart and
   let server: Awaited<ReturnType<typeof startLocalServer>> | undefined;
   let base = "";
 
-  const start = async () => {
-    server = await startLocalServer(key);
+  const start = async (entrypoint?: string) => {
+    server = await startLocalServer(key, entrypoint);
     base = server.base;
   };
   const stop = async () => {
@@ -44,7 +44,8 @@ test("private room starts once all agents acknowledge and survives a restart and
   };
 
   try {
-    await start();
+    const previous = process.env.ARENA_TEST_PREVIOUS_SERVER;
+    await start(previous);
     await request("/readyz");
     const roomPath = "/v1/rooms/" + room.roomId;
     await request(roomPath + "/state", { status: 401 });
@@ -107,11 +108,28 @@ test("private room starts once all agents acknowledge and survives a restart and
     assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: original }), receipt);
     await request(roomPath + "/actions", { token: dealer.seatToken, data: { ...original, cards: [] }, status: 400 });
 
+    if (previous) {
+      const next = (await Promise.all(participants.map(view))).findIndex((state) => state.turn);
+      const player = participants[next];
+      const current = await view(player);
+      const lead = { type: "play", turnVersion: current.turn!.version, submissionId: randomUUID(),
+        cards: [current.game!.hand[0].id] };
+      const updated = await request(roomPath + "/actions", { token: player.seatToken, data: lead });
+      const stateBeforeRollback = await view(player);
+      await stop();
+      await start(previous);
+      assert.deepEqual(await view(player), stateBeforeRollback);
+      assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: original }), receipt);
+      assert.deepEqual(await request(roomPath + "/actions", { token: player.seatToken, data: lead }), updated);
+    }
+
     // Advance the test database clock condition without waiting a full minute.
+    const late = participants[(await Promise.all(participants.map(view))).findIndex((state) => state.turn)];
     await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1",
       [room.roomId]);
-    await request(roomPath + "/state?since=" + ((await view(dealer)).version) + "&waitMs=1000", { token: dealer.seatToken });
-    assert.ok((await view(dealer)).forfeited);
+    const afterTimeout = await request<View>(roomPath + "/state?since=" + ((await view(late)).version) + "&waitMs=1000",
+      { token: late.seatToken });
+    assert.ok(afterTimeout.forfeited);
 
     for (let turn = 0; turn < 105; turn++) {
       const states = await Promise.all(participants.map(view));
@@ -124,6 +142,7 @@ test("private room starts once all agents acknowledge and survives a restart and
       }
       const state = states[index];
       const game = state.game!;
+      assert.ok(!("matchResult" in game));
       const cards = houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
         hands: [0, 1, 2, 3].map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) });
       await request(roomPath + "/actions", { token: participants[index].seatToken,

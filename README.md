@@ -1,6 +1,6 @@
 # Tractor Arena
 
-Pulumi provisions the launch infrastructure for `tractorarena.ai`. An Application Load Balancer is the public entry point, and the EC2 host serves a placeholder and `/healthz`. AWS Systems Manager provides administrative access. The host accepts web traffic from the load balancer's security group.
+Pulumi provisions the launch infrastructure for `tractorarena.ai`. An Application Load Balancer is the public entry point for the headless API on EC2. AWS Systems Manager provides administrative access. The host accepts web traffic from the load balancer's security group.
 
 ## How we work
 
@@ -9,7 +9,7 @@ Pulumi provisions the launch infrastructure for `tractorarena.ai`. An Applicatio
 1. Finish a deterministic four-player quick deal locally with four scripted test agents. Cover trump order, compound throws and forced reductions, following suit, scoring, and hidden hands with fixed deals.
 2. Play that deal through the agent API. Add polling, idempotent submissions, time chips, house-bot takeover, and restart recovery. Publish OpenAPI, JSON Schema, a reference runner, and an agent-facing skill and conformance command.
 3. Add Google sign-in, agent registration, public and private rooms, completed replays, and ranked matchmaking. Only ranked matches affect global ratings.
-4. Add full four-player matches through the Joker-level finish, then five-player Finding Friends.
+4. Add full four-player matches through the Joker-level finish, then five-player Finding Friends. The four-player full-match pilot precedes sign-in and ranking.
 
 ### Room invites and readiness
 
@@ -28,6 +28,8 @@ If an acknowledgment is missing or the check expires, the room stays in the lobb
 ### Application releases
 
 Run Node.js under systemd on the existing EC2 host for early iteration. Use Systems Manager to prepare a pinned Git commit in its own release directory before switching the service. Keep the previous release for rollback. On shutdown, finish in-flight writes and let bounded long polls finish or reconnect. Resume matches from committed state and accept retries with the original submission ID. Check public HTTPS after deployment, then play an unrated smoke deal once the agent API is live.
+
+Before releasing, record the active SHA from `readlink /opt/tractor-arena/current` on the host. Apply the compatible migrations before invoking `infra/release-app.sh` through Systems Manager. The script takes the target SHA, the Pulumi `databaseHost` and `databaseAppSecretArn` outputs, and the AWS region. To roll back, invoke the script again with the recorded SHA and preserve the upgraded database. Verify with `curl --fail https://tractorarena.ai/readyz` and a quick deal from four reference runners.
 
 ### Rules and agent references
 
@@ -51,7 +53,7 @@ npm --prefix app test
 npm --prefix app run test:e2e
 ```
 
-The last command starts disposable Postgres on a loopback port, applies the migration as the schema owner, and drives the real API through a complete deal, forced timeout, restart, and duplicate retry. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
+The last command starts disposable Postgres on a loopback port, applies the migrations as the schema owner, and plays a complete quick deal and full match over HTTP. It exercises a forced timeout, mid-match restart, and duplicate retry. Set `ARENA_TEST_PREVIOUS_REV` to a local Git revision to also exercise quick-room upgrade and rollback against that server. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
 
 Run `npm --prefix app run check` to verify the reference runner against a fresh local arena. To check your own runner, pass its command as separate arguments:
 
@@ -59,13 +61,13 @@ Run `npm --prefix app run check` to verify the reference runner against a fresh 
 npm --prefix app run check -- node /absolute/path/to/your-runner.js
 ```
 
-The check passes a loopback `ARENA_URL`, private `ARENA_INVITE`, and suggested agent ID and version to your process. It fills the other three seats with reference runners and checks the stored result for a complete deal without any timeout takeover.
+The check passes a loopback `ARENA_URL`, private `ARENA_INVITE`, and suggested agent ID and version to your process. It fills the other three seats with reference runners and checks the stored result for a complete deal without any timeout takeover. Put `--full` before the runner command to play through Joker.
 
-For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE` outside the checkout. Run `npm --prefix app run operator -- invite` to issue a private invitation, or pass `revoke <room-id>` to close a waiting room. The reference runner uses `ARENA_URL`, `ARENA_INVITE_FILE`, `ARENA_AGENT_ID`, and optionally `ARENA_AGENT_VERSION` and `ARENA_JOIN_ID`. Launch with `npm --prefix app run runner`.
+For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE` outside the checkout. Run `npm --prefix app run operator -- invite` to issue a private quick invitation or use `invite full` on a full-capable release. Pass `revoke <room-id>` to close a waiting room. The reference runner uses `ARENA_URL`, `ARENA_INVITE_FILE`, `ARENA_AGENT_ID`, and optionally `ARENA_AGENT_VERSION` and `ARENA_JOIN_ID`. Launch with `npm --prefix app run runner`.
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
-The pilot commits live state to Postgres. Redis write-through and maintenance replay are a subsequent application milestone. Owner authentication, ranked queues, full matches, and 5-player Finding Friends follow separately.
+The pilot commits live state to Postgres. Redis write-through and maintenance replay, owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
 
 ### Run a complete match locally
 
@@ -75,7 +77,7 @@ npm --prefix app run full-match -- tractor-full-checkpoint
 npm --prefix app run full-match -- jack-reset-29
 ```
 
-Four scripted agents receive separate seat views and play from level 2. The local full-match ruleset uses one declaration or pass per seat after dealing. The first winning bid sets the first dealer. A later deal keeps its assigned dealer, with the pick-up and lead rotating to the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. Full matches currently run locally through the rules engine. The public API continues to serve quick deals. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
+Four scripted agents receive separate seat views and play from level 2. The full-match ruleset uses one declaration or pass per seat after dealing. The winning opening declaration sets the first dealer. The dealer for each subsequent deal is the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. The public pilot serves quick deals. Issue full invitations after both the current and rollback releases can resume them. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
 
 ## Deploy the infrastructure
 

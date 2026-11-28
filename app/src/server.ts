@@ -11,7 +11,7 @@ pool.on("error", () => console.error("An idle database connection closed unexpec
 const store = new ArenaStore(pool, signingKey());
 const stop = new AbortController();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const OPAQUE_TOKEN = /^(?:full_)?[A-Za-z0-9_-]{43}$/;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const pollCounts = new Map<string, number>();
 
@@ -39,8 +39,8 @@ function integer(value: unknown, min: number, max: number, name: string): number
 }
 
 function bearer(req: IncomingMessage): string {
-  const parsed = /^(?:Bearer) ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization ?? "");
-  if (!parsed) throw new ArenaError(401, "A seat token is required.");
+  const parsed = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
+  if (!parsed || !OPAQUE_TOKEN.test(parsed[1])) throw new ArenaError(401, "A seat token is required.");
   return parsed[1];
 }
 
@@ -162,13 +162,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const input = await body(req);
     const submissionId = validateString(input.submissionId, UUID, "submissionId").toLowerCase();
     const turnVersion = integer(input.turnVersion, 1, 2_147_483_647, "turnVersion");
-    if (input.type === "extend") {
-      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: "extend" }));
-    } else if (input.type === "play" && Array.isArray(input.cards) && input.cards.length <= 33 && input.cards.length > 0) {
+    if (input.type === "extend" || input.type === "pass") {
+      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type }));
+    } else if ((input.type === "play" || input.type === "declare") && Array.isArray(input.cards) &&
+      input.cards.length > 0 && input.cards.length <= (input.type === "declare" ? 2 : 33)) {
       const cards = input.cards.map((card) => integer(card, 0, 107, "card")).sort((a, b) => a - b);
-      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: "play", cards }));
+      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type, cards }));
     } else {
-      throw new ArenaError(400, "Specify a valid play or extend action.");
+      throw new ArenaError(400, "Specify a valid play, extend, declare, or pass action.");
     }
   } else {
     throw new ArenaError(404, "Endpoint not found.");

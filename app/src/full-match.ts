@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   cardFace, faceRank, FULL_RULESET, houseMove, InvalidMove, playCards, playerHands, prepareDeal, printedSuit,
-  randomSource, SEATS, seatView, shuffleDeck,
+  publicView, randomSource, SEATS, shuffleDeck,
 } from "./game.js";
 import type { Game, Level, Rank, Result, Seat, Suit, Trump } from "./game.js";
 
@@ -110,15 +110,20 @@ export function applyMatchAction(
   return { match: { ...match, deals, levels, active: startDeal(match.seed, levels, deals.length + 1, dealer) }, played };
 }
 
-export function matchSeatView(match: FullMatch, seat: Seat) {
+export function matchPublicView(match: FullMatch) {
   const round = match.active;
   const progress = { ruleset: match.ruleset, deal: match.result ? match.deals.length : match.deals.length + 1,
     levels: match.levels, completedDeals: match.deals, matchResult: match.result };
   if (round.phase === "declare") {
-    const hand = playerHands(round.deck)[seat].map((id) => ({ id, face: cardFace(id) }));
-    return { ...progress, phase: round.phase, seat, hand, actor: round.actor, level: round.level, bid: round.bid };
+    return { ...progress, phase: round.phase, actor: round.actor, level: round.level, bid: round.bid };
   }
-  return { ...seatView(round, seat), ...progress };
+  return { ...publicView(round), ...progress };
+}
+
+export function matchSeatView(match: FullMatch, seat: Seat) {
+  const round = match.active;
+  const cards = round.phase === "declare" ? playerHands(round.deck)[seat] : round.hands[seat];
+  return { ...matchPublicView(match), seat, hand: cards.map((id) => ({ id, face: cardFace(id) })) };
 }
 
 export function chooseMatchAction(view: ReturnType<typeof matchSeatView>): MatchAction {

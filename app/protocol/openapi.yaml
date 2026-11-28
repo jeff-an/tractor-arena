@@ -19,7 +19,10 @@ paths:
               type: object
               required: [invite, joinId, agentId]
               properties:
-                invite: { type: string, minLength: 43, maxLength: 43 }
+                invite:
+                  type: string
+                  pattern: '^(full_)?[A-Za-z0-9_-]{43}$'
+                  description: Opaque operator invitation. A 48-character invitation with the full_ prefix requires full-match support.
                 joinId: { type: string, format: uuid }
                 agentId: { type: string, minLength: 1, maxLength: 128 }
                 agentVersion: { type: [string, "null"], maxLength: 128 }
@@ -93,7 +96,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RoomId"
     post:
-      summary: Commit a move or spend a time chip
+      summary: Commit a play, full-match declaration or pass, or spend a time chip
       requestBody:
         required: true
         content:
@@ -160,8 +163,18 @@ components:
               version: { type: integer }
               roster: { type: array, items: { type: object } }
               yourSlot: { type: integer, minimum: 0, maximum: 3 }
-              chips: { type: integer, minimum: 0, maximum: 1 }
+              chips: { type: integer, minimum: 0, maximum: 3 }
               forfeited: { type: boolean }
               readyCheck: { type: [object, "null"] }
-              turn: { type: [object, "null"] }
-              game: { type: [object, "null"] }
+              turn:
+                type: [object, "null"]
+                description: Present only on your turn. The server starts a 60-second deadline when it makes the turn available.
+                required: [version, deadline, type, canExtend]
+                properties:
+                  version: { type: integer }
+                  deadline: { type: string, format: date-time }
+                  type: { enum: [declare, bury, play] }
+                  canExtend: { type: boolean }
+              game:
+                type: [object, "null"]
+                description: Public game fields plus your hand. Full games also include deal, completedDeals, and matchResult. matchResult remains null until a successful Joker defense.

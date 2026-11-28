@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { resolve } from "node:path";
 
-export async function startLocalServer(signingKey: Buffer) {
-  const server = spawn(process.execPath, [resolve("dist/src/server.js")], {
+export async function startLocalServer(signingKey: Buffer, entrypoint = resolve("dist/src/server.js")) {
+  const server = spawn(process.execPath, [entrypoint], {
     env: { ...process.env, ARENA_SIGNING_KEY_FILE: "", ARENA_SIGNING_KEY: signingKey.toString("hex"),
       PORT: "0", HOST: "127.0.0.1", ARENA_TRUST_PROXY: "0", ARENA_PUBLIC_URL: "" },
     stdio: ["ignore", "pipe", "inherit"],

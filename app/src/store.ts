@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { deal, houseMove, playCards, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
+import { deal, houseMove, InvalidMove, playCards, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
 import type { Game, Seat } from "./game.js";
+import { applyMatchAction, chooseMatchAction, matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
+import type { FullMatch, MatchAction } from "./full-match.js";
 
 const READY_MS = 60_000;
 const TURN_MS = 60_000;
@@ -14,15 +16,17 @@ export class ArenaError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+type Status = "waiting" | "playing" | "finished";
+type RoomState = Game | FullMatch;
 type Room = {
   id: string;
   invite_expires_at: Date;
-  status: "waiting" | "playing" | "finished" | "closed";
+  status: Status | `full-${Status}` | "closed";
   version: number;
   ready_id: string | null;
   ready_deadline: Date | null;
   turn_deadline: Date | null;
-  game: Game | null;
+  game: RoomState | null;
   extended: boolean;
 };
 
@@ -39,12 +43,25 @@ type Member = {
 };
 
 type Action = { submissionId: string; turnVersion: number } &
-  ({ type: "play"; cards: number[] } | { type: "extend" });
+  (MatchAction | { type: "extend" });
 type Receipt = { version: number; played?: number[] };
 type EventKind = "started" | "played" | "extended" | "timeout";
 
 export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
 const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
+const isFull = (room: Room) => room.status.startsWith("full-");
+const roomStatus = (room: Room) => room.status.replace(/^full-/, "") as Status | "closed";
+const isFullState = (game: RoomState): game is FullMatch => "active" in game;
+const activeTurn = (game: RoomState) => isFullState(game) ? game.active : game;
+
+function applyTurn(game: RoomState, action: MatchAction): { game: RoomState; played?: number[] } {
+  if (isFullState(game)) {
+    const update = applyMatchAction(game, game.active.actor, action);
+    return { game: update.match, played: update.played };
+  }
+  if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
+  return playCards(game, game.actor, action.cards);
+}
 
 function requireRoom(room: Room | undefined): Room {
   if (!room || room.status === "closed") throw new ArenaError(404, "Room unavailable.");
@@ -95,16 +112,18 @@ function roster(seats: Member[], readyId: string | null) {
 export class ArenaStore {
   constructor(private readonly pool: pg.Pool, private readonly key: Buffer) {}
 
-  private token(purpose: "view" | "seat", ...values: string[]): string {
+  private token(purpose: "view" | "seat", full: boolean, ...values: string[]): string {
+    if (full) return "full_" + createHmac("sha256", this.key)
+      .update(JSON.stringify(["full-" + purpose, ...values])).digest("base64url");
     return createHmac("sha256", this.key).update(JSON.stringify([purpose, ...values])).digest("base64url");
   }
 
-  async createInvite() {
+  async createInvite(mode: "quick" | "full" = "quick") {
     const id = randomUUID();
-    const invite = randomBytes(32).toString("base64url");
+    const invite = (mode === "full" ? "full_" : "") + randomBytes(32).toString("base64url");
     const expiresAt = after(new Date(), INVITE_DAYS * 86_400_000);
-    await this.pool.query("INSERT INTO arena.rooms (id, invite_hash, invite_expires_at) VALUES ($1, $2, $3)",
-      [id, hashToken(invite), expiresAt]);
+    await this.pool.query("INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status) VALUES ($1, $2, $3, $4)",
+      [id, hashToken(invite), expiresAt, mode === "full" ? "full-waiting" : "waiting"]);
     return { roomId: id, invite, expiresAt };
   }
 
@@ -112,54 +131,55 @@ export class ArenaStore {
     const result = await this.pool.query(`
       UPDATE arena.rooms SET invite_expires_at = clock_timestamp(), status = 'closed',
         ready_id = NULL, ready_deadline = NULL, version = version + 1
-      WHERE id = $1 AND status = 'waiting'
+      WHERE id = $1 AND status IN ('waiting', 'full-waiting')
     `, [id]);
     return result.rowCount === 1;
   }
 
   async join(input: { invite: string; joinId: string; agentId: string; agentVersion: string | null }, ip: string) {
-    const result = await transaction(this.pool, async (client) => {
+    return transaction(this.pool, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended(host($1::inet), 0))", [ip]);
       const rooms = await client.query<Room>(
         "SELECT * FROM arena.rooms WHERE invite_hash = $1 FOR UPDATE", [hashToken(input.invite)]);
       const room = rooms.rows[0];
       requireRoom(room);
+      const full = isFull(room);
       const seats = await members(client, room.id);
       const joinHash = hashToken(input.joinId);
-      const seatToken = this.token("seat", room.id, input.joinId);
+      const seatToken = this.token("seat", full, room.id, input.joinId);
       const prior = seats.find((seat) => seat.join_id_hash === joinHash);
       if (prior) {
         if (input.agentId !== prior.agent_id || input.agentVersion !== prior.agent_version) {
           throw new ArenaError(409, "The join ID is already in use.");
         }
-        return { roomId: room.id, seatToken };
+        return { roomId: room.id, seatToken, watchToken: this.token("view", full, room.id) };
       }
       const now = await clock(client);
       if (room.invite_expires_at <= now) throw new ArenaError(404, "Room unavailable.");
-      if (room.status !== "waiting" || seats.length === 4) throw new ArenaError(409, "The room has no open seat.");
+      if (roomStatus(room) !== "waiting" || seats.length === 4) throw new ArenaError(409, "The room has no open seat.");
       const active = await client.query<{ count: number }>(`
         SELECT count(*)::int FROM arena.seats s JOIN arena.rooms r ON r.id = s.room_id
-        WHERE s.origin_ip = $1::inet AND (r.status = 'playing' OR (r.status = 'waiting' AND r.invite_expires_at > $2))
+        WHERE s.origin_ip = $1::inet AND (r.status IN ('playing', 'full-playing')
+          OR (r.status IN ('waiting', 'full-waiting') AND r.invite_expires_at > $2))
       `, [ip, now]);
       if (active.rows[0].count >= IP_SEAT_LIMIT) throw new ArenaError(429, "This IP has five active seats.");
       const slot = SEATS.find((n) => !seats.some((s) => s.slot === n))!;
       await client.query(`
         INSERT INTO arena.seats
-          (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::inet)
-      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip]);
+          (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8)
+      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, full ? 3 : 1]);
       if (seats.length === 3) await openCheck(client, room.id, now);
       else await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [room.id]);
-      return { roomId: room.id, seatToken };
+      return { roomId: room.id, seatToken, watchToken: this.token("view", full, room.id) };
     });
-    return { ...result, watchToken: this.token("view", result.roomId) };
   }
 
   async leave(id: string, token: string): Promise<void> {
     await transaction(this.pool, async (client) => {
       const room = await roomForUpdate(client, id);
       const member = requireMember(await members(client, id), token);
-      if (room.status !== "waiting") throw new ArenaError(409, "The match has already started.");
+      if (roomStatus(room) !== "waiting") throw new ArenaError(409, "The match has already started.");
       await client.query("DELETE FROM arena.seats WHERE room_id = $1 AND slot = $2", [id, member.slot]);
       await client.query(`
         UPDATE arena.rooms SET ready_id = NULL, ready_deadline = NULL, version = version + 1 WHERE id = $1
@@ -172,7 +192,7 @@ export class ArenaStore {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       requireMember(seats, token);
-      if (room.status !== "waiting" || seats.length !== 4) throw new ArenaError(409, "Four seats must be filled.");
+      if (roomStatus(room) !== "waiting" || seats.length !== 4) throw new ArenaError(409, "Four seats must be filled.");
       const now = await clock(client);
       if (room.invite_expires_at <= now) throw new ArenaError(409, "The lobby has expired.");
       if (!room.ready_deadline || room.ready_deadline <= now) await openCheck(client, id, now);
@@ -185,8 +205,8 @@ export class ArenaStore {
       const seats = await members(client, id);
       const seat = requireMember(seats, token);
       const now = await clock(client);
-      if (room.status !== "waiting" && seat.ready_id === checkId) return;
-      if (room.status !== "waiting" || room.invite_expires_at <= now ||
+      if (roomStatus(room) !== "waiting" && seat.ready_id === checkId) return;
+      if (roomStatus(room) !== "waiting" || room.invite_expires_at <= now ||
           room.ready_id !== checkId || !room.ready_deadline || room.ready_deadline <= now) {
         throw new ArenaError(409, "The ready check is inactive.");
       }
@@ -196,7 +216,7 @@ export class ArenaStore {
         await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [id]);
         return;
       }
-      const game = deal();
+      const game = isFull(room) ? newFullMatch() : deal();
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
       for (const [index, member] of assignment.entries()) {
         await client.query("UPDATE arena.seats SET game_seat = $3 WHERE room_id = $1 AND slot = $2",
@@ -204,9 +224,9 @@ export class ArenaStore {
       }
       const version = room.version + 1;
       await client.query(`
-        UPDATE arena.rooms SET status = 'playing', game = $2, version = $3, turn_deadline = $4,
+        UPDATE arena.rooms SET status = $5, game = $2, version = $3, turn_deadline = $4,
           ready_id = NULL, ready_deadline = NULL WHERE id = $1
-      `, [id, game, version, after(now, TURN_MS)]);
+      `, [id, game, version, after(now, TURN_MS), isFull(room) ? "full-playing" : "playing"]);
       await event(client, id, version, "started", {
         state: game,
         deadline: after(now, TURN_MS),
@@ -230,27 +250,32 @@ export class ArenaStore {
   async view(id: string, token: string) {
     const room = await this.snapshot(id);
     const member = requireMember(room.seats, token);
+    const active = room.game && activeTurn(room.game);
     return {
-      roomId: room.id, status: room.status, version: room.version,
+      roomId: room.id, status: roomStatus(room), version: room.version,
       roster: roster(room.seats, room.ready_id),
       yourSlot: member.slot, chips: member.chips, forfeited: member.forfeited,
       readyCheck: room.ready_id ? { id: room.ready_id, expiresAt: room.ready_deadline, acknowledged: member.ready_id === room.ready_id } : null,
-      turn: room.game && room.turn_deadline && room.game.actor === member.game_seat && !member.forfeited
-        ? { version: room.version, deadline: room.turn_deadline, type: room.game.phase, canExtend: !room.extended && member.chips > 0 }
+      turn: active && room.turn_deadline && active.actor === member.game_seat && !member.forfeited
+        ? { version: room.version, deadline: room.turn_deadline, type: active.phase, canExtend: !room.extended && member.chips > 0 }
         : null,
-      game: room.game && member.game_seat !== null ? seatView(room.game, member.game_seat) : null,
+      game: room.game && member.game_seat !== null
+        ? (isFullState(room.game) ? matchSeatView(room.game, member.game_seat) : seatView(room.game, member.game_seat))
+        : null,
     };
   }
 
   async watch(id: string, token: string) {
-    const expected = Buffer.from(this.token("view", id));
+    const full = token.length === 48 && token.startsWith("full_");
+    const expected = Buffer.from(this.token("view", full, id));
     const given = Buffer.from(token);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new ArenaError(404, "Room unavailable.");
     }
     const room = await this.snapshot(id);
-    return { roomId: id, status: room.status, version: room.version, roster: roster(room.seats, room.ready_id),
-      game: room.game ? publicView(room.game) : null };
+    if (isFull(room) !== full) throw new ArenaError(404, "Room unavailable.");
+    return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
+      game: room.game ? (isFullState(room.game) ? matchPublicView(room.game) : publicView(room.game)) : null };
   }
 
   async action(id: string, token: string, action: Action): Promise<Receipt> {
@@ -267,8 +292,9 @@ export class ArenaStore {
         return found.rows[0].response;
       }
       const now = await clock(client);
+      const active = room.game && activeTurn(room.game);
       if (!room.game || !room.turn_deadline || room.version !== action.turnVersion || room.turn_deadline <= now ||
-          seat.game_seat !== room.game.actor || seat.forfeited) throw new ArenaError(409, "This turn is inactive.");
+          seat.game_seat !== active?.actor || seat.forfeited) throw new ArenaError(409, "This turn is inactive.");
       const version = room.version + 1;
       const receipt: Receipt = { version };
       if (action.type === "extend") {
@@ -277,11 +303,11 @@ export class ArenaStore {
         await client.query("UPDATE arena.seats SET chips = chips - 1 WHERE room_id = $1 AND slot = $2", [id, seat.slot]);
         await client.query("UPDATE arena.rooms SET extended = true, version = $2, turn_deadline = $3 WHERE id = $1",
           [id, version, deadline]);
-        await event(client, id, version, "extended", { actor: room.game.actor, deadline });
+        await event(client, id, version, "extended", { actor: active?.actor, deadline });
       } else {
-        const moved = playCards(room.game, room.game.actor, action.cards);
-        await this.savePlay(client, room, seats, now, moved.game, action.cards, moved.played, "played");
-        receipt.played = moved.played;
+        const moved = applyTurn(room.game, action);
+        await this.savePlay(client, room, seats, now, moved.game, action, moved.played, "played");
+        if (moved.played) receipt.played = moved.played;
       }
       await client.query(`
         INSERT INTO arena.receipts (room_id, slot, submission_id, request_hash, response) VALUES ($1, $2, $3, $4, $5)
@@ -291,42 +317,51 @@ export class ArenaStore {
   }
 
   private async savePlay(
-    client: pg.PoolClient, room: Room, seats: Member[], now: Date, game: Game, requested: number[], played: number[],
+    client: pg.PoolClient, room: Room, seats: Member[], now: Date, game: RoomState, action: MatchAction, played: number[] | undefined,
     kind: "played" | "timeout",
   ): Promise<void> {
-    const deadline = game.phase === "finished" ? null
-      : after(now, seats.some((seat) => seat.game_seat === game.actor && seat.forfeited) ? 0 : TURN_MS);
+    const phase = game.result ? "finished" : "playing";
+    const status = isFullState(game) ? "full-" + phase : phase;
+    const active = activeTurn(game);
+    const deadline = game.result ? null
+      : after(now, seats.some((seat) => seat.game_seat === active.actor && seat.forfeited) ? 0 : TURN_MS);
     const version = room.version + 1;
     await client.query(`
       UPDATE arena.rooms SET game = $2, version = $3, turn_deadline = $4, extended = false, status = $5 WHERE id = $1
-    `, [room.id, game, version, deadline, game.phase === "finished" ? "finished" : "playing"]);
-    await event(client, room.id, version, kind, { actor: room.game?.actor, requested, played, state: game, deadline });
+    `, [room.id, game, version, deadline, status]);
+    const requested = "cards" in action ? action.cards : [];
+    await event(client, room.id, version, kind, {
+      actor: room.game && activeTurn(room.game).actor, requested, played, state: game, deadline,
+      ...(isFullState(game) ? { action: action.type } : {}),
+    });
   }
 
   async handleDeadline(): Promise<boolean> {
     return transaction(this.pool, async (client) => {
       const found = await client.query<Room>(`
-        SELECT * FROM arena.rooms WHERE status = 'playing' AND turn_deadline <= clock_timestamp()
+        SELECT * FROM arena.rooms WHERE status IN ('playing', 'full-playing') AND turn_deadline <= clock_timestamp()
         ORDER BY turn_deadline LIMIT 1 FOR UPDATE SKIP LOCKED
       `);
       const room = found.rows[0];
       if (!room?.game) return false;
       const seats = await members(client, room.id);
-      const actor = seats.find((seat) => seat.game_seat === room.game!.actor)!;
+      const active = activeTurn(room.game);
+      const actor = seats.find((seat) => seat.game_seat === active.actor)!;
       if (!actor.forfeited) {
         await client.query("UPDATE arena.seats SET forfeited = true WHERE room_id = $1 AND slot = $2", [room.id, actor.slot]);
         actor.forfeited = true;
       }
-      const cards = houseMove(room.game);
-      const moved = playCards(room.game, room.game.actor, cards);
-      await this.savePlay(client, room, seats, await clock(client), moved.game, cards, moved.played, "timeout");
+      const action: MatchAction = isFullState(room.game)
+        ? chooseMatchAction(matchSeatView(room.game, active.actor)) : { type: "play", cards: houseMove(room.game) };
+      const moved = applyTurn(room.game, action);
+      await this.savePlay(client, room, seats, await clock(client), moved.game, action, moved.played, "timeout");
       return true;
     });
   }
 
   async exportMatch(id: string) {
     const room = await this.snapshot(id);
-    if (room.status !== "finished") throw new ArenaError(409, "The match must be finished.");
+    if (roomStatus(room) !== "finished") throw new ArenaError(409, "The match must be finished.");
     const records = await this.pool.query(`
       SELECT version, recorded_at, kind, payload FROM arena.match_events WHERE room_id = $1 ORDER BY version
     `, [id]);

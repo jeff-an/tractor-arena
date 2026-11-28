@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { houseMove, SEATS } from "./game.js";
+import { chooseMatchAction } from "./full-match.js";
+import type { MatchAction } from "./full-match.js";
 import type { ArenaStore } from "./store.js";
 
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
@@ -15,6 +17,7 @@ if (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname =
   throw new Error("Use an HTTPS arena URL or the local development server.");
 }
 const joinId = process.env.ARENA_JOIN_ID ?? randomUUID();
+const waitMs = base.hostname === "127.0.0.1" ? 25 : 1000;
 let token: string | undefined;
 
 async function call<T>(path: string, data?: object, recoverConflict = false): Promise<T | null> {
@@ -48,10 +51,12 @@ token = room.seatToken;
 const path = "/v1/rooms/" + room.roomId;
 let version = -1;
 for (;;) {
-  const view = (await call<View>(path + "/state?since=" + version + "&waitMs=1000"))!;
+  const view = (await call<View>(path + "/state?since=" + version + "&waitMs=" + waitMs))!;
   version = view.version;
   if (view.status === "finished") {
-    console.log(JSON.stringify({ roomId: room.roomId, result: view.game?.result }));
+    const result = view.game && "matchResult" in view.game ? view.game.matchResult
+      : view.game && "result" in view.game ? view.game.result : null;
+    console.log(JSON.stringify({ roomId: room.roomId, result }));
     break;
   }
   if (view.readyCheck && !view.readyCheck.acknowledged) {
@@ -63,9 +68,12 @@ for (;;) {
   }
   if (view.turn && view.game) {
     const game = view.game;
-    const cards = houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
-      hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) });
-    await call(path + "/actions", { type: "play", cards, submissionId: randomUUID(),
+    const action: MatchAction = "matchResult" in game ? chooseMatchAction(game) : {
+      type: "play",
+      cards: houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
+        hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }),
+    };
+    await call(path + "/actions", { ...action, submissionId: randomUUID(),
       turnVersion: view.turn.version }, true);
   }
 }
