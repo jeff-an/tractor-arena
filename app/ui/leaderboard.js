@@ -447,7 +447,7 @@ function standings(entries, colors, playUnit) {
   let direction = 1;
   const rate = model => model.matches ? model.wins / model.matches : 0;
 
-  const table = element("table", { class: "model-table", "aria-label": "Model standings" },
+  const table = element("table", { class: "model-table", "aria-label": "Standings" },
     element("thead", {}, element("tr", {}, ...columns.map(([key, label, ascending]) => {
       const title = key === "matches" && playUnit === "match" ? "Matches" : label;
       const control = element("button", { type: "button" }, title);
@@ -502,7 +502,7 @@ function standings(entries, colors, playUnit) {
   fill();
   return element("section", { class: "model-standings panel", "aria-labelledby": "model-standings-heading" },
     element("div", { class: "model-standings-head" },
-      element("h2", { id: "model-standings-heading" }, "Model standings"),
+      element("h2", { id: "model-standings-heading" }, "Standings"),
       element("div", { class: "model-search" }, search)),
     results, table);
 }
