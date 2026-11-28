@@ -26,5 +26,11 @@ admin_url="postgres://arena_admin:$admin_password@$address/tractor_arena"
 
 npm run build
 env -u DATABASE_URL_FILE -u PGSSLROOTCERT ARENA_REQUIRE_TLS=0 DATABASE_URL="$admin_url" npm run migrate
-env -u DATABASE_URL_FILE -u PGSSLROOTCERT ARENA_REQUIRE_TLS=0 \
-  ARENA_TEST_DATABASE_URL="$app_url" node --test dist/test/*.test.js
+export ARENA_TEST_DATABASE_URL="$app_url" ARENA_REQUIRE_TLS=0
+unset DATABASE_URL_FILE PGSSLROOTCERT
+if [[ "${1:-}" == check ]]; then
+  shift
+  node dist/test/check-agent.js "$@"
+else
+  node --test dist/test/*.test.js
+fi

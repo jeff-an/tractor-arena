@@ -1,13 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 
 export const RULESET = "tractor-4p-quick-v1";
+export const FULL_RULESET = "tractor-4p-full-v1";
 export const RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"] as const;
+const LEVELS = [...RANKS, "Joker"] as const;
 export const SUITS = ["C", "D", "H", "S"] as const;
 export type Rank = typeof RANKS[number];
+export type Level = typeof LEVELS[number];
 export type Suit = typeof SUITS[number];
 export type Seat = 0 | 1 | 2 | 3;
 export const SEATS = [0, 1, 2, 3] as const;
-type Trump = { level: Rank; suit: Suit };
+export type Trump = { level: Rank; suit: Suit } | { level: "Joker"; suit: null };
 type EffectiveSuit = Suit | "trump";
 type Card = number;
 type Pair = { cards: Card[]; strength: number };
@@ -21,14 +24,14 @@ export type Result = {
   kittyPoints: number;
   levelsGained: number;
   jackReset: boolean;
-  finalLevels: [Rank, Rank];
+  finalLevels: [Level, Level];
 };
 export type Game = {
-  ruleset: typeof RULESET;
+  ruleset: typeof RULESET | typeof FULL_RULESET;
   seed: string;
   trump: Trump;
   dealer: Seat;
-  levels: [Rank, Rank];
+  levels: [Level, Level];
   hands: Card[][];
   kitty: Card[];
   actor: Seat;
@@ -67,6 +70,22 @@ const suitOf = (card: Card) => SUITS[Math.floor(face(card) / 13)];
 const isJoker = (card: Card) => face(card) >= 52;
 const partnerTeam = (seat: Seat) => seat % 2;
 
+export function shuffleDeck(next: (size: number) => number): Card[] {
+  return shuffled(Array.from({ length: 108 }, (_, index) => index), next);
+}
+
+export function playerHands(deck: readonly Card[]): Card[][] {
+  return SEATS.map((seat) => deck.slice(seat * 25, (seat + 1) * 25));
+}
+
+export function faceRank(card: Card): Rank | null {
+  return isJoker(card) ? null : RANKS[rankIndex(card)];
+}
+
+export function printedSuit(card: Card): Suit | null {
+  return isJoker(card) ? null : suitOf(card);
+}
+
 export function cardFace(card: Card): string {
   if (isJoker(card)) return face(card) === 52 ? "LJ" : "HJ";
   return RANKS[rankIndex(card)] + suitOf(card);
@@ -74,7 +93,7 @@ export function cardFace(card: Card): string {
 
 export function deal(seed = randomBytes(32).toString("hex"), level?: Rank): Game {
   const next = randomSource(seed + ":deal");
-  const deck = shuffled(Array.from({ length: 108 }, (_, index) => index), next);
+  const deck = shuffleDeck(next);
   const dealer = SEATS[next(4)];
   const trumpLevel = level ?? RANKS[next(RANKS.length)];
   const eligible = SUITS.filter((suit) => deck.slice(0, 100).some((card) =>
@@ -82,12 +101,18 @@ export function deal(seed = randomBytes(32).toString("hex"), level?: Rank): Game
   const kitty = deck.slice(100);
   const trump = { level: trumpLevel, suit: eligible.length
     ? eligible[next(eligible.length)] : suitOf(kitty.find((card) => !isJoker(card))!) };
-  const hands = SEATS.map((seat) => deck.slice(seat * 25, (seat + 1) * 25));
-  hands[dealer].push(...kitty);
   const levels: [Rank, Rank] = [RANKS[next(RANKS.length)], RANKS[next(RANKS.length)]];
   levels[partnerTeam(dealer)] = trumpLevel;
+  return prepareDeal(RULESET, seed, deck, dealer, trump, levels);
+}
+
+export function prepareDeal(
+  ruleset: Game["ruleset"], seed: string, deck: readonly Card[], dealer: Seat, trump: Trump, levels: [Level, Level],
+): Game {
+  const hands = playerHands(deck);
+  hands[dealer].push(...deck.slice(100));
   return {
-    ruleset: RULESET, seed, trump, dealer, levels, hands, kitty: [], actor: dealer,
+    ruleset, seed, trump, dealer, levels: [...levels], hands, kitty: [], actor: dealer,
     phase: "bury", trick: [], tricks: [], attackingPoints: 0,
   };
 }
@@ -99,8 +124,9 @@ export function effectiveSuit(card: Card, trump: Trump): EffectiveSuit {
 
 function strength(card: Card, trump: Trump): number {
   if (isJoker(card)) return face(card) === 52 ? 14 : 15;
-  const level = RANKS.indexOf(trump.level);
   const rank = rankIndex(card);
+  if (trump.level === "Joker") return rank;
+  const level = RANKS.indexOf(trump.level);
   if (rank === level) return suitOf(card) === trump.suit ? 13 : 12;
   return rank - Number(rank > level);
 }
@@ -291,14 +317,17 @@ export function scoreDeal(game: Game, last: Trick): Result {
   const winner = attackingPoints >= 80 ? "attackers" : "defenders";
   const levelsGained = winner === "attackers" ? Math.floor((attackingPoints - 80) / 40)
     : attackingPoints === 0 ? 3 : attackingPoints < 40 ? 2 : 1;
-  const jack = SUITS.indexOf(game.trump.suit) * 13 + RANKS.indexOf("J");
+  const jack = game.trump.level === "J" ? SUITS.indexOf(game.trump.suit) * 13 + RANKS.indexOf("J") : -1;
   const jackReset = game.trump.level === "J" && attackingLast && winner === "attackers" &&
     finalShape.some((part) => part.cards.length === longest && part.cards.some((card) => face(card) === jack));
-  const finalLevels: [Rank, Rank] = [...game.levels];
+  const finalLevels: [Level, Level] = [...game.levels];
   const advanced = winner === "attackers" ? attackers : defenders;
-  const start = RANKS.indexOf(finalLevels[advanced]);
-  const mandatory = [RANKS.indexOf("J"), RANKS.indexOf("A")].find((index) => start < index);
-  finalLevels[advanced] = RANKS[Math.min(start + levelsGained, mandatory ?? RANKS.length - 1)];
+  const start = LEVELS.indexOf(finalLevels[advanced]);
+  const fullMatch = game.ruleset === FULL_RULESET;
+  const mandatory = [LEVELS.indexOf("J"), LEVELS.indexOf("A")].find((index) =>
+    start < index || (fullMatch && start === index && winner === "attackers"));
+  const ceiling = fullMatch ? LEVELS.length - 1 : RANKS.length - 1;
+  finalLevels[advanced] = LEVELS[Math.min(start + levelsGained, mandatory ?? ceiling)];
   if (jackReset) finalLevels[defenders] = "2";
   return { winner, attackingPoints, kittyPoints, levelsGained, jackReset, finalLevels };
 }

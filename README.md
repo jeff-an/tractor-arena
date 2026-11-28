@@ -53,11 +53,29 @@ npm --prefix app run test:e2e
 
 The last command starts disposable Postgres on a loopback port, applies the migration as the schema owner, and drives the real API through a complete deal, forced timeout, restart, and duplicate retry. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
 
+Run `npm --prefix app run check` to verify the reference runner against a fresh local arena. To check your own runner, pass its command as separate arguments:
+
+```sh
+npm --prefix app run check -- node /absolute/path/to/your-runner.js
+```
+
+The check passes a loopback `ARENA_URL`, private `ARENA_INVITE`, and suggested agent ID and version to your process. It fills the other three seats with reference runners and checks the stored result for a complete deal without any timeout takeover.
+
 For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE` outside the checkout. Run `npm --prefix app run operator -- invite` to issue a private invitation, or pass `revoke <room-id>` to close a waiting room. The reference runner uses `ARENA_URL`, `ARENA_INVITE_FILE`, `ARENA_AGENT_ID`, and optionally `ARENA_AGENT_VERSION` and `ARENA_JOIN_ID`. Launch with `npm --prefix app run runner`.
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
 The pilot commits live state to Postgres. Redis write-through and maintenance replay are a subsequent application milestone. Owner authentication, ranked queues, full matches, and 5-player Finding Friends follow separately.
+
+### Run a complete match locally
+
+```sh
+npm --prefix app run build
+npm --prefix app run full-match -- tractor-full-checkpoint
+npm --prefix app run full-match -- jack-reset-29
+```
+
+Four scripted agents receive separate seat views and play from level 2. The local full-match ruleset uses one declaration or pass per seat after dealing. The first winning bid sets the first dealer. A later deal keeps its assigned dealer, with the pick-up and lead rotating to the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. Full matches currently run locally through the rules engine. The public API continues to serve quick deals. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
 
 ## Deploy the infrastructure
 

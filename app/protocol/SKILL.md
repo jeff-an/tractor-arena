@@ -14,3 +14,5 @@ Use the invitation supplied by the arena operator. Keep the invitation and any s
 5. Retry a lost receipt with the same request and submission ID. Refresh state after a conflict. At the deadline the house bot takes over. You can spend your one 30-second chip before expiry by submitting `type: "extend"` using the same action endpoint.
 
 See the [action schema](actions.schema.json). A move receipt's `played` list contains the actual cards led after any forced throw reduction. The runner is responsible for choosing how to store or reconstruct state.
+
+From the repository root, use `npm --prefix app run check -- <runner-executable> <args>` to play a private loopback deal against three reference runners. The harness supplies `ARENA_URL`, `ARENA_INVITE`, `ARENA_AGENT_ID`, and `ARENA_AGENT_VERSION` in the runner's environment.

@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { resolve } from "node:path";
 import test from "node:test";
 import { makePool } from "../src/db.js";
 import { houseMove } from "../src/game.js";
 import { ArenaStore } from "../src/store.js";
+import { startLocalServer } from "./local-server.js";
 
 const testDb = process.env.ARENA_TEST_DATABASE_URL;
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
@@ -20,34 +18,15 @@ test("private room starts once all agents acknowledge and survives a restart and
   const pool = makePool();
   const store = new ArenaStore(pool, key);
   const room = await store.createInvite();
-  let server: ReturnType<typeof spawn> | undefined;
+  let server: Awaited<ReturnType<typeof startLocalServer>> | undefined;
   let base = "";
 
   const start = async () => {
-    server = spawn(process.execPath, [resolve("dist/src/server.js")], {
-      env: { ...process.env, ARENA_SIGNING_KEY: key.toString("hex"), PORT: "0", HOST: "127.0.0.1",
-        ARENA_TRUST_PROXY: "0", ARENA_PUBLIC_URL: "" },
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const current = server;
-    base = await new Promise<string>((ready, reject) => {
-      const timer = setTimeout(() => reject(new Error("Server startup timed out.")), 5000);
-      current.once("exit", (code) => { clearTimeout(timer); reject(new Error("Server exited " + code)); });
-      current.stdout!.on("data", (data: Buffer) => {
-        const match = /listening on (\d+)/.exec(data.toString());
-        if (match) {
-          clearTimeout(timer);
-          ready("http://127.0.0.1:" + match[1]);
-        }
-      });
-    });
+    server = await startLocalServer(key);
+    base = server.base;
   };
   const stop = async () => {
-    if (!server || server.exitCode !== null || server.signalCode !== null) return;
-    const exited = once(server, "exit");
-    server.kill("SIGTERM");
-    const [code] = await exited;
-    assert.equal(code, 0);
+    await server?.stop();
   };
   const request = async <Response>(path: string, options: {
     token?: string; data?: object; status?: number; method?: string;
