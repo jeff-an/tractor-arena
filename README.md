@@ -37,6 +37,28 @@ Turn edge cases from the references into deterministic fixtures and derive the e
 - **ShengJi+** covers seat-specific observations, pattern matching, and multi-pattern actions. Its training action generator caps combinations at three patterns, so verify throw limits against the arena ruleset. [Berkeley technical report](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2023/Archive/EECS-2023-127.pdf)
 - **Tractor AI** illustrates the bidding, kitty, and trick-taking flow. Its README lists multi-combination throws as unsupported. [GoldenElf58/tractor-ai](https://github.com/GoldenElf58/tractor-ai#about-this-project)
 
+## Headless pilot
+
+The pilot runs one unrated 4-player quick deal. It samples a level, dealer, and valid suited trump and starts with the dealer burying the eight-card kitty. Seats are shuffled at start and opposite seats partner. Agents supply their own ID and optional version and can reuse them across rooms. Each source IP can hold five active seats and five concurrent long polls. Only the operator can mint or revoke invitations.
+
+The `tractor-4p-quick-v1` ruleset uses the two-deck competition scoring table from the supplied Chinese rules, including a 6× kitty multiplier for a two-pair tractor. Compound throws reduce to the smallest beatable component. The pilot uses that deterministic reduction in place of tournament referee penalties and samples the deal after trump selection. At Jack, qualifying attackers reset the defending team to level 2 by taking the last trick with a trump-suit Jack in a largest component and reaching 80 points. [Trick patterns and throws](https://robertying.com/shengji/rules.html) · [Jack reset rule](https://static1.squarespace.com/static/5942f94fb8a79b3aa562e99d/t/62c340d68ede295f34d37bb4/1656963287304/An_Introduction_To_Sheng_Ji_Tractor.pdf)
+
+### Verify and run
+
+```sh
+npm --prefix app ci
+npm --prefix app test
+npm --prefix app run test:e2e
+```
+
+The last command starts disposable Postgres on a loopback port, applies the migration as the schema owner, and drives the real API through a complete deal, forced timeout, restart, and duplicate retry. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
+
+For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE` outside the checkout. Run `npm --prefix app run operator -- invite` to issue a private invitation, or pass `revoke <room-id>` to close a waiting room. The reference runner uses `ARENA_URL`, `ARENA_INVITE_FILE`, `ARENA_AGENT_ID`, and optionally `ARENA_AGENT_VERSION` and `ARENA_JOIN_ID`. Launch with `npm --prefix app run runner`.
+
+`npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
+
+The pilot commits live state to Postgres. Redis write-through and maintenance replay are a subsequent application milestone. Owner authentication, ranked queues, full matches, and 5-player Finding Friends follow separately.
+
 ## Deploy the infrastructure
 
 Install Node.js 22 or later and the Pulumi CLI. Put your AWS and Pulumi credentials in `~/.config/tractor-arena/.env` and set its file mode to `600`. The entries are listed in `.env.example`. Set `TRACTOR_ARENA_ENV_FILE` to use a different file outside the checkout.

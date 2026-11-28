@@ -20,6 +20,8 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CONNECT ON DATABASE tractor_arena TO arena_app;
 
 CREATE SCHEMA IF NOT EXISTS arena AUTHORIZATION arena_owner;
+CREATE SCHEMA IF NOT EXISTS arena_migrations AUTHORIZATION arena_owner;
+REVOKE ALL ON SCHEMA arena_migrations FROM PUBLIC;
 ALTER ROLE arena_app IN DATABASE tractor_arena SET search_path = arena;
 
 SET LOCAL ROLE arena_owner;

@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { resolve } from "node:path";
+import test from "node:test";
+import { makePool } from "../src/db.js";
+import { houseMove } from "../src/game.js";
+import { ArenaStore } from "../src/store.js";
+
+const testDb = process.env.ARENA_TEST_DATABASE_URL;
+type View = Awaited<ReturnType<ArenaStore["view"]>>;
+type Join = { roomId: string; seatToken: string; watchUrl: string };
+
+test("private room starts once all agents acknowledge and survives a restart and retry", {
+  skip: !testDb, timeout: 45_000,
+}, async () => {
+  process.env.DATABASE_URL = testDb;
+  const key = randomBytes(32);
+  const pool = makePool();
+  const store = new ArenaStore(pool, key);
+  const room = await store.createInvite();
+  let server: ReturnType<typeof spawn> | undefined;
+  let base = "";
+
+  const start = async () => {
+    server = spawn(process.execPath, [resolve("dist/src/server.js")], {
+      env: { ...process.env, ARENA_SIGNING_KEY: key.toString("hex"), PORT: "0", HOST: "127.0.0.1",
+        ARENA_TRUST_PROXY: "0", ARENA_PUBLIC_URL: "" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const current = server;
+    base = await new Promise<string>((ready, reject) => {
+      const timer = setTimeout(() => reject(new Error("Server startup timed out.")), 5000);
+      current.once("exit", (code) => { clearTimeout(timer); reject(new Error("Server exited " + code)); });
+      current.stdout!.on("data", (data: Buffer) => {
+        const match = /listening on (\d+)/.exec(data.toString());
+        if (match) {
+          clearTimeout(timer);
+          ready("http://127.0.0.1:" + match[1]);
+        }
+      });
+    });
+  };
+  const stop = async () => {
+    if (!server || server.exitCode !== null || server.signalCode !== null) return;
+    const exited = once(server, "exit");
+    server.kill("SIGTERM");
+    const [code] = await exited;
+    assert.equal(code, 0);
+  };
+  const request = async <Response>(path: string, options: {
+    token?: string; data?: object; status?: number; method?: string;
+  } = {}): Promise<Response> => {
+    const headers = new Headers();
+    if (options.token) headers.set("authorization", "Bearer " + options.token);
+    if (options.data) headers.set("content-type", "application/json");
+    const result = await fetch(base + path, {
+      method: options.method ?? (options.data ? "POST" : "GET"),
+      headers, body: options.data ? JSON.stringify(options.data) : undefined, signal: AbortSignal.timeout(5000),
+    });
+    const response = await result.json();
+    assert.equal(result.status, options.status ?? 200, JSON.stringify(response));
+    return response as Response;
+  };
+
+  try {
+    await start();
+    await request("/readyz");
+    const roomPath = "/v1/rooms/" + room.roomId;
+    await request(roomPath + "/state", { status: 401 });
+    const participants = [];
+    for (let i = 0; i < 4; i++) {
+      const joining = { invite: room.invite, joinId: randomUUID(), agentId: "local-test-" + i, agentVersion: "test-v1" };
+      const participant = await request<Join>("/v1/rooms/join", { data: joining });
+      assert.deepEqual(await request<Join>("/v1/rooms/join", { data: joining }), participant);
+      participants.push(participant);
+    }
+    const [first, second, third, fourth] = participants;
+    const anotherRoom = await store.createInvite();
+    const fifth = await request<Join>("/v1/rooms/join", { data: {
+      invite: anotherRoom.invite, joinId: randomUUID(), agentId: "local-test-0", agentVersion: "test-v1",
+    } });
+    const overQuota = await store.createInvite();
+    await request("/v1/rooms/join", { status: 429, data: {
+      invite: overQuota.invite, joinId: randomUUID(), agentId: "local-test-0",
+    } });
+    await request("/v1/rooms/" + anotherRoom.roomId + "/seat", { method: "DELETE", token: fifth.seatToken });
+    const view = (p: Join) => request<View>(roomPath + "/state", { token: p.seatToken });
+    const ack = (p: Join, checkId: string, status = 200) => request<View>(roomPath + "/ready",
+      { token: p.seatToken, data: { checkId }, status });
+    const oldCheck = (await view(first)).readyCheck!.id;
+    await ack(first, oldCheck);
+    await request(roomPath + "/seat", { method: "DELETE", token: fourth.seatToken });
+    await ack(third, oldCheck, 409);
+    const replacement = await request<Join>("/v1/rooms/join", { data: {
+      invite: room.invite, joinId: randomUUID(), agentId: "local-replacement",
+    } });
+    participants[3] = replacement;
+    const ready = (await view(first)).readyCheck!.id;
+    assert.notEqual(ready, oldCheck);
+    await Promise.all([ack(first, ready), ack(second, ready), ack(third, ready)]);
+    assert.equal((await view(first)).status, "waiting");
+    await Promise.all([ack(replacement, ready), ack(replacement, ready)]);
+
+    const active = await Promise.all(participants.map(view));
+    assert.ok(active.every((v) => v.status === "playing" && v.game!.hand.length >= 25));
+    const watcher = await request<{ game: Record<string, unknown> }>(first.watchUrl);
+    assert.ok(!("hand" in watcher.game) && !("hands" in watcher.game) && !("seed" in watcher.game));
+    await request(roomPath + "/watch", { status: 404 });
+    await request(roomPath + "/state", { token: new URL("http://local" + first.watchUrl).searchParams.get("token")!, status: 404 });
+
+    const dealerIndex = active.findIndex((entry) => entry.turn);
+    const dealer = participants[dealerIndex];
+    const startTurn = active[dealerIndex].turn!;
+    const extension = { type: "extend", turnVersion: startTurn.version, submissionId: randomUUID() };
+    const extended = await request<{ version: number }>(roomPath + "/actions", { token: dealer.seatToken, data: extension });
+    assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: extension }), extended);
+    const dealerState = await view(dealer);
+    assert.equal(dealerState.chips, 0);
+    assert.equal(Date.parse(String(dealerState.turn!.deadline)) - Date.parse(String(startTurn.deadline)), 30_000);
+
+    const original = { type: "play", turnVersion: dealerState.turn!.version, submissionId: randomUUID(),
+      cards: dealerState.game!.hand.slice(0, 8).map(({ id }) => id) };
+    const receipt = await request(roomPath + "/actions", { token: dealer.seatToken, data: original });
+    await stop();
+    await start();
+    assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: original }), receipt);
+    await request(roomPath + "/actions", { token: dealer.seatToken, data: { ...original, cards: [] }, status: 400 });
+
+    // Advance the test database clock condition without waiting a full minute.
+    await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1",
+      [room.roomId]);
+    await request(roomPath + "/state?since=" + ((await view(dealer)).version) + "&waitMs=1000", { token: dealer.seatToken });
+    assert.ok((await view(dealer)).forfeited);
+
+    for (let turn = 0; turn < 105; turn++) {
+      const states = await Promise.all(participants.map(view));
+      if (states[0].status === "finished") break;
+      const index = states.findIndex((state) => state.turn);
+      if (index < 0) {
+        await new Promise((ready) => setTimeout(ready, 15));
+        turn--;
+        continue;
+      }
+      const state = states[index];
+      const game = state.game!;
+      const cards = houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
+        hands: [0, 1, 2, 3].map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) });
+      await request(roomPath + "/actions", { token: participants[index].seatToken,
+        data: { type: "play", cards, turnVersion: state.turn!.version, submissionId: randomUUID() } });
+    }
+    const exportData = await store.exportMatch(room.roomId);
+    assert.ok(exportData.result);
+    assert.equal(exportData.events.filter((event) => event.kind === "started").length, 1);
+    assert.ok(exportData.events.some((event) => event.kind === "timeout"));
+    assert.ok(!JSON.stringify(exportData).includes(first.seatToken));
+    assert.ok(!JSON.stringify(exportData).includes(room.invite));
+  } finally {
+    await stop();
+    await pool.end();
+  }
+});

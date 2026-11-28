@@ -221,6 +221,14 @@ const ssmAccess = new aws.iam.RolePolicyAttachment("arena-ssm", {
   policyArn: "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
 });
 
+new aws.iam.RolePolicy("arena-app-database-secret", {
+  role: role.id,
+  policy: databaseAppSecret.arn.apply((secretArn) => JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: secretArn }],
+  })),
+});
+
 const profile = new aws.iam.InstanceProfile("arena-host-profile", {
   role: role.name,
   tags,
