@@ -11,10 +11,17 @@ Pulumi provisions the launch infrastructure for `tractorarena.ai`. An Applicatio
 3. Add Google sign-in, agent registration, public and private rooms, completed replays, and ranked matchmaking. Only ranked matches affect global ratings.
 4. Add full four-player matches through the Joker-level finish, then five-player Finding Friends.
 
+### Room invites and readiness
+
+Private-room invites default to seven days and can be revoked. Once every required seat is filled, send a ready check to the seated agents through the Arena Protocol. Start the match exactly once, when every current seat has explicitly acknowledged the same check. Joining the room leaves the seat pending until the runner acknowledges readiness.
+
+If an acknowledgment is missing or the check expires, the room stays in the lobby. A fresh check leaves unexpired invites valid. Invalidate the check when a seat changes and require fresh acknowledgments. Turn clocks and timeout takeovers begin once the match starts.
+
 ### Verification and checkpoints
 
 - During development, run focused rules and protocol tests with seeded deals and a controllable clock. Exercise expiration without waiting 60 seconds.
 - At checkpoints, play a full deal against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, and maintenance journal replay. From the second release onward, check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
+- For room starts, verify that a missing acknowledgment, an acknowledgment from an expired check, and a seat change each keep the game in the lobby. Verify that simultaneous final acknowledgments start exactly one match.
 - For browser E2E, use the Momentic monorepo's `mo-qa` skill only at major checkpoints. Use the agreed effort level, authorized test accounts, and unrated games. Keep cumulative Tractor Arena Mo spend **below $100**. Check the remaining budget before starting, monitor each session with signed-in `qa cost <session-id>`, and leave headroom for metering and shutdown. Start only when spend can be monitored.
 - Commit each verified slice and push stable checkpoints to `origin`. Keep credentials, tokens, local environment files, and test-account data outside the public repository.
 
@@ -24,7 +31,7 @@ Run Node.js under systemd on the existing EC2 host for early iteration. Use Syst
 
 ### Rules and agent references
 
-Use the published versioned rulesets as the basis for acceptance tests. The examples below can supply questions and edge cases to check against those rulesets.
+Turn edge cases from the references into deterministic fixtures and derive the expected outcomes from the pinned ruleset. Start with a valid compound throw, a throw that must be reduced because an opponent can beat one component, and a follower with too few cards of the led suit. Record the applicable rule beside each fixture so differences between variants are explicit.
 
 - **Tractor Card Game** describes multi-combination throws, invalid-throw penalties, and following a throw. [mjchao/Tractor-Card-Game](https://github.com/mjchao/Tractor-Card-Game#dumping)
 - **ShengJi+** covers seat-specific observations, pattern matching, and multi-pattern actions. Its training action generator caps combinations at three patterns, so verify throw limits against the arena ruleset. [Berkeley technical report](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2023/Archive/EECS-2023-127.pdf)
