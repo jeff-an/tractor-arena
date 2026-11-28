@@ -139,14 +139,20 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
-  const match = /^\/v1\/rooms\/([^/]+)\/(state|ready|recheck|actions|watch|seat)$/.exec(path);
+  const match = /^\/v1\/rooms\/([^/]+)\/(state|ready|recheck|actions|watch|replay|seat)$/.exec(path);
   if (!match || !UUID.test(match[1])) throw new ArenaError(404, "Endpoint not found.");
   const id = match[1].toLowerCase();
   const operation = match[2];
-  if (req.method === "GET" && operation === "watch") {
+  if (req.method === "GET" && (operation === "watch" || operation === "replay")) {
     const token = url.searchParams.get("token") ?? "";
     if (!OPAQUE_TOKEN.test(token)) throw new ArenaError(404, "Room unavailable.");
-    json(res, 200, await store.watch(id, token));
+    if (operation === "watch") {
+      json(res, 200, await store.watch(id, token));
+    } else {
+      const after = integer(Number(url.searchParams.get("after") ?? "0"), 0, 2_147_483_647, "after");
+      const limit = integer(Number(url.searchParams.get("limit") ?? "50"), 1, 100, "limit");
+      json(res, 200, await store.replay(id, token, after, limit));
+    }
     return;
   }
   const token = bearer(req);

@@ -1,9 +1,11 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { deal, publicView, randomSource, seatView, shuffled } from "./game.js";
-import { friendsPublicView, friendsSeatView, newFriendsMatch } from "./finding-friends.js";
-import { matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
+import { deal, randomSource, seatView, shuffled } from "./game.js";
+import { friendsSeatView, newFriendsMatch } from "./finding-friends.js";
+import { matchSeatView, newFullMatch } from "./full-match.js";
+import { replayEvents, spectatorGame } from "./replay.js";
+import type { MatchEvent } from "./replay.js";
 import { roomDates } from "./redis-cache.js";
 import type { RoomCache } from "./redis-cache.js";
 import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-journal.js";
@@ -269,7 +271,7 @@ export class ArenaStore {
     };
   }
 
-  async watch(id: string, token: string) {
+  private requireWatchToken(id: string, token: string): Capability {
     const kind = token.length === 51 && token.startsWith("friends_") ? "friends"
       : token.length === 48 && token.startsWith("full_") ? "full" : "";
     const expected = Buffer.from(this.token("view", kind, id));
@@ -277,11 +279,33 @@ export class ArenaStore {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new ArenaError(404, "Room unavailable.");
     }
+    return kind;
+  }
+
+  async watch(id: string, token: string) {
+    const kind = this.requireWatchToken(id, token);
     const room = await this.snapshot(id);
     if (capability(modeOf(room)) !== kind) throw new ArenaError(404, "Room unavailable.");
-    const game = room.game;
     return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
-      game: !game ? null : isFriendsState(game) ? friendsPublicView(game) : isFullState(game) ? matchPublicView(game) : publicView(game) };
+      game: room.game ? spectatorGame(room.game) : null };
+  }
+
+  async replay(id: string, token: string, after: number, limit: number) {
+    const kind = this.requireWatchToken(id, token);
+    const room = await this.postgresSnapshot(id);
+    if (capability(modeOf(room)) !== kind) throw new ArenaError(404, "Room unavailable.");
+    if (roomStatus(room) !== "finished" || !room.game) throw new ArenaError(409, "The match must be finished.");
+
+    const [page, base] = await Promise.all([
+      this.pool.query<MatchEvent>(`SELECT version, recorded_at, kind, payload FROM arena.match_events
+        WHERE room_id = $1 AND version > $2 ORDER BY version LIMIT $3`, [id, after, limit + 1]),
+      after ? this.pool.query<{ state: NonNullable<Room["game"]> }>(`SELECT payload->'state' AS state FROM arena.match_events
+        WHERE room_id = $1 AND version <= $2 AND kind <> 'extended' ORDER BY version DESC LIMIT 1`, [id, after]) : undefined,
+    ]);
+    const events = replayEvents(base?.rows[0]?.state ?? null, page.rows.slice(0, limit));
+    return { schemaVersion: 1, roomId: id, ruleset: room.game.ruleset, finalVersion: room.version,
+      roster: roster(room.seats, null), result: room.game.result, events,
+      nextAfter: page.rows.length > limit ? events.at(-1)!.version : null };
   }
 
   async action(id: string, token: string, action: Action): Promise<Receipt> {

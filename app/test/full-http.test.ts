@@ -131,6 +131,14 @@ test("four HTTP agents finish a full match after reconnecting to a restarted ser
     assert.equal(archived.events.filter(({ kind }) => kind === "played").length, actions);
     assert.ok(archived.events.some(({ payload }) => payload.action === "declare"));
     assert.ok(archived.events.every(({ kind }) => kind !== "timeout"));
+    const firstCompleted = archived.events.find(({ payload }) => payload.state?.deals?.length === 1);
+    const replayUrl = watching.replace("/watch?", "/replay?");
+    const { events } = await request<Awaited<ReturnType<ArenaStore["replay"]>>>(
+      replayUrl + "&after=" + (firstCompleted!.version - 1) + "&limit=1");
+    assert.equal(events.length, 1);
+    assert.ok("completedDeal" in events[0] && "trick" in events[0] && events[0].trick);
+    assert.deepEqual(events[0].completedDeal, visible.game.completedDeals[0]);
+    assert.equal(events[0].position.deal, 2);
     context.diagnostic(`Finished ${visible.game.completedDeals.length} deals with ${actions} submitted actions.`);
   } finally {
     await server?.stop();

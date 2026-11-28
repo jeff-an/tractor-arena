@@ -10,6 +10,7 @@ import { startLocalServer } from "./local-server.js";
 
 const testDb = process.env.ARENA_TEST_DATABASE_URL;
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
+type Replay = Awaited<ReturnType<ArenaStore["replay"]>>;
 type Join = { roomId: string; seatToken: string; watchUrl: string };
 
 function quickMove(state: View) {
@@ -117,6 +118,10 @@ test("private room starts once all agents acknowledge and survives a restart and
     await start();
     assert.deepEqual(await request(roomPath + "/actions", { token: dealer.seatToken, data: original }), receipt);
     await request(roomPath + "/actions", { token: dealer.seatToken, data: { ...original, cards: [] }, status: 400 });
+    const replayUrl = first.watchUrl.replace("/watch?", "/replay?");
+    await request(replayUrl, { status: 409 });
+    await request(roomPath + "/replay?token=" + dealer.seatToken, { status: 404 });
+    await request(replayUrl.replace(room.roomId, anotherRoom.roomId), { status: 404 });
 
     if (previous) {
       const next = (await Promise.all(participants.map(view))).findIndex((state) => state.turn);
@@ -195,6 +200,41 @@ test("private room starts once all agents acknowledge and survives a restart and
     assert.ok(exportData.events.some((event) => event.kind === "timeout"));
     assert.ok(!JSON.stringify(exportData).includes(first.seatToken));
     assert.ok(!JSON.stringify(exportData).includes(room.invite));
+    if (previous && !redis) {
+      await stop();
+      await start();
+    }
+
+    await request(replayUrl + "&limit=101", { status: 400 });
+    const firstPage = await request<Replay>(replayUrl + "&limit=2");
+    assert.equal(firstPage.schemaVersion, 1);
+    assert.deepEqual(firstPage.result, exportData.result);
+    assert.deepEqual(firstPage.events.map(({ kind }) => kind), ["started", "extended"]);
+    assert.equal(firstPage.nextAfter, firstPage.events[1].version);
+    const rest = await request<Replay>(replayUrl + "&limit=3&after=" + firstPage.nextAfter);
+    assert.ok("action" in rest.events[0] && rest.events[0].action === "bury");
+    assert.ok(!("cards" in rest.events[0]));
+    const all = [...firstPage.events, ...rest.events];
+    let cursor = rest.nextAfter;
+    while (cursor !== null) {
+      const page = await request<Replay>(replayUrl + "&limit=13&after=" + cursor);
+      assert.equal(page.finalVersion, firstPage.finalVersion);
+      assert.ok(page.nextAfter === null || page.nextAfter > cursor);
+      all.push(...page.events);
+      cursor = page.nextAfter;
+    }
+    assert.deepEqual(all.map(({ version }) => version), exportData.events.map(({ version }) => version));
+    const played = all.flatMap((event) => "action" in event && event.action === "play" && "cards" in event ? event.cards ?? [] : []);
+    assert.equal(played.length, 100);
+    assert.ok(original.cards.every((card) => !played.includes(card)));
+    const replayedTricks = all.flatMap((event) => "trick" in event && event.trick ? [event.trick] : []);
+    const watchedEnd = await request<{ game: { tricks: { winner: number; points: number }[] } }>(first.watchUrl);
+    assert.deepEqual(replayedTricks, watchedEnd.game.tricks.map(({ winner, points }) => ({ winner, points })));
+    const serialized = JSON.stringify(all);
+    for (const key of ["hands", "kitty", "seed", "deck", "requested", "token_hash", "deadline"]) assert.ok(!serialized.includes('"' + key + '":'));
+    const exhausted = await request<Replay>(replayUrl + "&after=" + firstPage.finalVersion);
+    assert.deepEqual(exhausted.events, []);
+    assert.equal(exhausted.nextAfter, null);
   } finally {
     await stop();
     await pool.end();

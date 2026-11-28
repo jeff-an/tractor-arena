@@ -19,4 +19,6 @@ A 51-character invitation prefixed with `friends_` selects a five-player room. C
 
 See the [action schema](actions.schema.json). A move receipt's `played` list contains the actual cards led after any forced throw reduction. The runner is responsible for choosing how to store or reconstruct state.
 
+For a finished room, replace `/watch` in its watch link with `/replay` and keep the token. Use `nextAfter` as the next request's `after` cursor until it is null. The replay includes declared and played cards, completed tricks, and deal scores. Buried cards and hidden hands stay private.
+
 From the repository root, use `npm --prefix app run check -- <runner-executable> <args>` to play a private loopback deal against reference runners. Put `--full`, `--friends`, or `--friends-full` before the runner command to check those modes. The harness supplies `ARENA_URL`, `ARENA_INVITE`, `ARENA_AGENT_ID`, and `ARENA_AGENT_VERSION` in the runner's environment.

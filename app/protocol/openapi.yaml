@@ -129,6 +129,55 @@ paths:
           description: Room roster, visible tricks, and result
         default:
           $ref: "#/components/responses/Error"
+  /v1/rooms/{roomId}/replay:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      security: []
+      summary: Replay a finished match with the existing spectator token
+      parameters:
+        - { name: token, in: query, required: true, schema: { type: string } }
+        - name: after
+          in: query
+          description: Exclusive version cursor. Use nextAfter from the preceding page.
+          schema: { type: integer, minimum: 0, maximum: 2147483647, default: 0 }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: Spectator-visible turns in version order. A null nextAfter marks the final page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schemaVersion, roomId, ruleset, finalVersion, roster, result, events, nextAfter]
+                properties:
+                  schemaVersion: { const: 1 }
+                  roomId: { type: string, format: uuid }
+                  ruleset: { type: string }
+                  finalVersion: { type: integer }
+                  roster: { type: array, items: { type: object } }
+                  result: { type: object }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      required: [version, recordedAt, kind, position]
+                      properties:
+                        version: { type: integer }
+                        recordedAt: { type: string, format: date-time }
+                        kind: { enum: [started, extended, played, timeout] }
+                        position: { type: object }
+                        actor: { type: integer, minimum: 0, maximum: 4 }
+                        action: { enum: [declare, pass, bury, call-friend, play] }
+                        cards: { type: array, items: { type: integer } }
+                        friend: { type: object }
+                        trick: { type: object }
+                        completedDeal: { type: object }
+                  nextAfter: { type: [integer, "null"] }
+        "409":
+          description: The authenticated spectator room is still playing or waiting.
+        default:
+          $ref: "#/components/responses/Error"
 components:
   securitySchemes:
     SeatToken:

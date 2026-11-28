@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cardFace, deal, effectiveSuit, houseMove, playCards, RANKS, scoreDeal, seatView, SUITS, trickWinner } from "../src/game.js";
 import type { Game, Rank, Suit } from "../src/game.js";
+import { replayEvents } from "../src/replay.js";
 
 const card = (rank: Rank, suit: Suit, copy = 0) => SUITS.indexOf(suit) * 13 + RANKS.indexOf(rank) + copy * 54;
 const pair = (rank: Rank, suit: Suit) => [card(rank, suit), card(rank, suit, 1)];
@@ -43,6 +44,10 @@ test("a beatable component reduces a throw and returns its other cards", () => {
   assert.deepEqual(move.played, low);
   assert.deepEqual(move.game.hands[0], [high]);
   assert.deepEqual(game.hands[0], [high, ...low]);
+  const [event] = replayEvents(game, [{ version: 10, recorded_at: new Date(0), kind: "played",
+    payload: { state: move.game, requested: [high, ...low], played: move.played } }]);
+  assert.ok("cards" in event);
+  assert.deepEqual(event.cards, low);
 });
 
 test("a highest-compound throw remains whole and a short follower exhausts the suit", () => {
