@@ -1,18 +1,33 @@
 import { makePool, signingKey } from "./db.js";
+import { MatchMaintenance } from "./maintenance.js";
+import { MaintenanceJournal } from "./maintenance-journal.js";
+import { roomCache } from "./redis-cache.js";
 import { ArenaStore } from "./store.js";
 
 const pool = makePool();
 try {
-  const store = new ArenaStore(pool, signingKey());
   const [operation, id] = process.argv.slice(2);
-  if (operation === "invite" && (!id || id === "full")) {
-    console.log(JSON.stringify(await store.createInvite(id === "full" ? "full" : "quick")));
-  } else if (operation === "export" && id) {
-    console.log(JSON.stringify(await store.exportMatch(id)));
-  } else if (operation === "revoke" && id) {
-    if (!await store.revokeInvite(id)) throw new Error("No open room found.");
+  if ((operation === "maintenance-start" || operation === "maintenance-replay") && !id) {
+    const cache = roomCache();
+    if (!cache) throw new Error("Configure Redis before running maintenance commands.");
+    try {
+      await cache.waitReady();
+      const maintenance = new MatchMaintenance(pool, new MaintenanceJournal(cache));
+      console.log(JSON.stringify(operation === "maintenance-start" ? await maintenance.start() : await maintenance.replay()));
+    } finally {
+      cache.close();
+    }
   } else {
-    throw new Error("Use invite [full], export <room-id>, or revoke <room-id>.");
+    const store = new ArenaStore(pool, signingKey());
+    if (operation === "invite" && (!id || id === "full")) {
+      console.log(JSON.stringify(await store.createInvite(id === "full" ? "full" : "quick")));
+    } else if (operation === "export" && id) {
+      console.log(JSON.stringify(await store.exportMatch(id)));
+    } else if (operation === "revoke" && id) {
+      if (!await store.revokeInvite(id)) throw new Error("No open room found.");
+    } else {
+      throw new Error("Use invite [full], export <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
+    }
   }
 } finally {
   await pool.end();

@@ -121,7 +121,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
   if (req.method === "GET" && path === "/readyz") {
-    await pool.query("SELECT 1 FROM arena.rooms LIMIT 1");
+    await store.ready();
     json(res, 200, { ready: true });
     return;
   }
@@ -184,7 +184,7 @@ const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000, max
     if (error instanceof ArenaError) json(res, error.status, { error: error.message });
     else if (error instanceof InvalidMove) json(res, 422, { error: error.message });
     else {
-      console.error("Arena request failed.");
+      console.error("Arena request failed.", error instanceof Error ? error.name : "Unknown error");
       json(res, 503, { error: "The arena is temporarily unavailable. Retry the same submission ID." });
     }
   });
@@ -195,13 +195,14 @@ async function processDeadlines(): Promise<void> {
     let idle = true;
     try {
       idle = !await store.handleDeadline();
-    } catch {
-      console.error("Deadline processing is temporarily unavailable.");
+    } catch (error) {
+      console.error("Deadline processing is temporarily unavailable.", error instanceof Error ? error.name : "Unknown error");
     }
     if (idle) await delay(500, undefined, { signal: stop.signal }).catch(() => undefined);
   }
 }
 
+await cache?.waitReady().catch(() => undefined);
 const deadlineLoop = processDeadlines();
 const port = integer(Number(process.env.PORT ?? "3000"), 0, 65535, "PORT");
 server.listen(port, process.env.HOST ?? "127.0.0.1", () => {

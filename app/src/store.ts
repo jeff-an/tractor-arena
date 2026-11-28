@@ -3,12 +3,16 @@ import type pg from "pg";
 import { transaction } from "./db.js";
 import { deal, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
 import { matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
+import { roomDates } from "./redis-cache.js";
 import type { RoomCache } from "./redis-cache.js";
+import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-journal.js";
+import { event, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
+import type { StoredReceipt } from "./room-postgres.js";
 import {
   activeTurn, after, ArenaError, hashToken, isFull, isFullState, planAction, planTimeout, requireMember, requireRoom,
   roomStatus, TURN_MS, turnReceipt,
 } from "./room-state.js";
-import type { Action, EventKind, Member, Receipt, Room, RoomSnapshot, TurnUpdate } from "./room-state.js";
+import type { Action, Member, Receipt, Room, RoomSnapshot } from "./room-state.js";
 
 const READY_MS = 60_000;
 const INVITE_DAYS = 7;
@@ -37,13 +41,6 @@ async function openCheck(client: pg.PoolClient, id: string, now: Date): Promise<
   `, [id, randomUUID(), after(now, READY_MS)]);
 }
 
-async function event(
-  client: pg.PoolClient, id: string, version: number, kind: EventKind, payload: Record<string, unknown>,
-): Promise<void> {
-  await client.query("INSERT INTO arena.match_events (room_id, version, kind, payload) VALUES ($1, $2, $3, $4)",
-    [id, version, kind, payload]);
-}
-
 function roster(seats: Member[], readyId: string | null) {
   return seats.map((member) => ({
     slot: member.slot, seat: member.game_seat, agentId: member.agent_id, agentVersion: member.agent_version,
@@ -52,7 +49,27 @@ function roster(seats: Member[], readyId: string | null) {
 }
 
 export class ArenaStore {
-  constructor(private readonly pool: pg.Pool, private readonly key: Buffer, private readonly cache?: RoomCache) {}
+  private readonly journal?: MaintenanceJournal;
+
+  constructor(private readonly pool: pg.Pool, private readonly key: Buffer, private readonly cache?: RoomCache) {
+    if (cache) this.journal = new MaintenanceJournal(cache);
+  }
+
+  private async maintenanceMode() {
+    const mode = await this.journal?.mode().catch(() => null);
+    return mode?.phase === "pending" ? null : mode;
+  }
+
+  private async requireLobby(): Promise<void> {
+    if (await this.maintenanceMode()) throw unavailableDuringMaintenance();
+  }
+
+  async ready(): Promise<void> {
+    if (await this.maintenanceMode()) return;
+    const { rows } = await this.pool.query<{ epoch: string | null }>("SELECT epoch FROM arena.match_maintenance");
+    if (rows[0]?.epoch) throw unavailableDuringMaintenance();
+    await this.pool.query("SELECT 1 FROM arena.rooms LIMIT 1");
+  }
 
   private token(purpose: "view" | "seat", full: boolean, ...values: string[]): string {
     if (full) return "full_" + createHmac("sha256", this.key)
@@ -79,6 +96,7 @@ export class ArenaStore {
   }
 
   async join(input: { invite: string; joinId: string; agentId: string; agentVersion: string | null }, ip: string) {
+    await this.requireLobby();
     return transaction(this.pool, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended(host($1::inet), 0))", [ip]);
       const rooms = await client.query<Room>(
@@ -118,6 +136,7 @@ export class ArenaStore {
   }
 
   async leave(id: string, token: string): Promise<void> {
+    await this.requireLobby();
     await transaction(this.pool, async (client) => {
       const room = await roomForUpdate(client, id);
       const member = requireMember(await members(client, id), token);
@@ -130,6 +149,7 @@ export class ArenaStore {
   }
 
   async recheck(id: string, token: string): Promise<void> {
+    await this.requireLobby();
     await transaction(this.pool, async (client) => {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
@@ -142,6 +162,7 @@ export class ArenaStore {
   }
 
   async ack(id: string, token: string, checkId: string): Promise<void> {
+    await this.requireLobby();
     const started = await transaction(this.pool, async (client): Promise<RoomSnapshot | undefined> => {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
@@ -185,22 +206,31 @@ export class ArenaStore {
   }
 
   private async snapshot(id: string): Promise<RoomSnapshot> {
+    const mode = await this.maintenanceMode();
+    if (mode) return this.journal!.snapshot(mode, id);
     if (this.cache) {
       const cached = await this.cache.load(id);
       if (cached) {
-        // Check the committed version so an older release or a missed cache write cannot serve stale state.
-        const current = await this.pool.query<{ version: number }>("SELECT version FROM arena.rooms WHERE id = $1", [id]);
-        if (current.rows[0]?.version === cached.version) return cached;
+        // Cache hits still check the current commitment and fence, including when Redis reconnects.
+        const { rows } = await this.pool.query<{ version: number; epoch: string | null }>(`
+          SELECT r.version, m.epoch FROM arena.rooms r CROSS JOIN arena.match_maintenance m WHERE r.id = $1`, [id]);
+        if (rows[0]?.epoch) throw unavailableDuringMaintenance();
+        if (rows[0]?.version === cached.version) return cached;
       }
     }
-    const result = await this.pool.query<RoomSnapshot>(`
-      SELECT r.*, COALESCE((SELECT json_agg(s ORDER BY s.slot) FROM arena.seats s WHERE s.room_id = r.id), '[]') AS seats
-      FROM arena.rooms r WHERE r.id = $1
-    `, [id]);
-    const room = result.rows[0];
-    requireRoom(room);
+    const room = await this.postgresSnapshot(id);
     await this.cache?.save(room);
     return room;
+  }
+
+  private async postgresSnapshot(id: string): Promise<RoomSnapshot> {
+    const { rows } = await this.pool.query<{ epoch: string | null; room: RoomSnapshot | null }>(`
+      SELECT m.epoch, to_jsonb(snapshot) AS room FROM arena.match_maintenance m
+      LEFT JOIN (SELECT ${snapshotColumns} FROM arena.rooms r WHERE r.id = $1) snapshot ON true`, [id]);
+    if (rows[0].epoch) throw unavailableDuringMaintenance();
+    const room = rows[0].room ?? undefined;
+    requireRoom(room);
+    return roomDates(room);
   }
 
   async view(id: string, token: string) {
@@ -235,51 +265,39 @@ export class ArenaStore {
   }
 
   async action(id: string, token: string, action: Action): Promise<Receipt> {
+    const mode = await this.maintenanceMode();
+    if (mode) return this.journal!.action(mode, id, token, action);
     const applied = await transaction(this.pool, async (client) => {
+      const fence = await client.query<{ epoch: string | null }>("SELECT epoch FROM arena.match_maintenance");
+      if (fence.rows[0].epoch) throw unavailableDuringMaintenance();
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       const seat = requireMember(seats, token);
-      const hash = hashToken(JSON.stringify(action));
-      const found = await client.query<{ request_hash: string; response: Receipt }>(`
+      const request_hash = hashToken(JSON.stringify(action));
+      const found = await client.query<Pick<StoredReceipt, "request_hash" | "response">>(`
         SELECT request_hash, response FROM arena.receipts WHERE room_id = $1 AND slot = $2 AND submission_id = $3
       `, [id, seat.slot, action.submissionId]);
       if (found.rows[0]) {
-        if (found.rows[0].request_hash !== hash) throw new ArenaError(409, "The submission ID is already in use.");
+        if (found.rows[0].request_hash !== request_hash) throw new ArenaError(409, "The submission ID is already in use.");
         return { receipt: found.rows[0].response, room: undefined };
       }
       const update = planAction({ ...room, seats }, seat, action, await clock(client));
       const receipt = turnReceipt(update);
-      await this.saveTurn(client, update);
-      await client.query(`
-        INSERT INTO arena.receipts (room_id, slot, submission_id, request_hash, response) VALUES ($1, $2, $3, $4, $5)
-      `, [id, seat.slot, action.submissionId, hash, receipt]);
+      await saveTurn(client, update);
+      await saveReceipt(client, id, { slot: seat.slot, submission_id: action.submissionId, request_hash, response: receipt });
       return { receipt, room: update.room };
     });
     if (applied.room) await this.cache?.save(applied.room);
     return applied.receipt;
   }
 
-  private async saveTurn(client: pg.PoolClient, update: TurnUpdate): Promise<void> {
-    const { room, changedSeat, kind, payload } = update;
-    if (changedSeat) {
-      await client.query("UPDATE arena.seats SET chips = $3, forfeited = $4 WHERE room_id = $1 AND slot = $2",
-        [room.id, changedSeat.slot, changedSeat.chips, changedSeat.forfeited]);
-    }
-    if (kind === "extended") {
-      await client.query("UPDATE arena.rooms SET extended = true, version = $2, turn_deadline = $3 WHERE id = $1",
-        [room.id, room.version, room.turn_deadline]);
-    } else {
-      await client.query(`
-        UPDATE arena.rooms SET game = $2, version = $3, turn_deadline = $4, extended = false, status = $5 WHERE id = $1
-      `, [room.id, room.game, room.version, room.turn_deadline, room.status]);
-    }
-    await event(client, room.id, room.version, kind, payload);
-  }
-
   async handleDeadline(): Promise<boolean> {
+    const mode = await this.maintenanceMode();
+    if (mode) return this.journal!.handleDeadline(mode);
     const updated = await transaction(this.pool, async (client) => {
       const found = await client.query<Room>(`
         SELECT * FROM arena.rooms WHERE status IN ('playing', 'full-playing') AND turn_deadline <= clock_timestamp()
+          AND (SELECT epoch IS NULL FROM arena.match_maintenance)
         ORDER BY turn_deadline LIMIT 1 FOR UPDATE SKIP LOCKED
       `);
       const room = found.rows[0];
@@ -287,7 +305,7 @@ export class ArenaStore {
       const seats = await members(client, room.id);
       const update = planTimeout({ ...room, seats }, await clock(client));
       if (!update) return undefined;
-      await this.saveTurn(client, update);
+      await saveTurn(client, update);
       return update.room;
     });
     if (!updated) return false;
@@ -296,7 +314,7 @@ export class ArenaStore {
   }
 
   async exportMatch(id: string) {
-    const room = await this.snapshot(id);
+    const room = await this.postgresSnapshot(id);
     if (roomStatus(room) !== "finished") throw new ArenaError(409, "The match must be finished.");
     const records = await this.pool.query(`
       SELECT version, recorded_at, kind, payload FROM arena.match_events WHERE room_id = $1 ORDER BY version

@@ -20,7 +20,7 @@ If an acknowledgment is missing or the check expires, the room stays in the lobb
 ### Verification and checkpoints
 
 - During development, run focused rules and protocol tests with seeded deals and a controllable clock. Exercise expiration without waiting 60 seconds.
-- At checkpoints, play a full deal against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, stale Redis snapshots, and Redis failure. Add the Postgres outage and maintenance replay check when the write journal lands. Check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
+- At checkpoints, play against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, stale Redis snapshots, and Redis failure. Exercise planned Postgres downtime with a live match and retry an interrupted replay. Check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
 - For room starts, verify that a missing acknowledgment, an acknowledgment from an expired check, and a seat change each keep the game in the lobby. Verify that simultaneous final acknowledgments start exactly one match.
 - For browser E2E, use the Momentic monorepo's `mo-qa` skill only at major checkpoints. Use the agreed effort level, authorized test accounts, and unrated games. Keep cumulative Tractor Arena Mo spend **below $100**. Check the remaining budget before starting, monitor each session with signed-in `qa cost <session-id>`, and leave headroom for metering and shutdown. Start only when spend can be monitored.
 - Commit each verified slice and push stable checkpoints to `origin`. Keep credentials, tokens, local environment files, and test-account data outside the public repository.
@@ -67,7 +67,7 @@ For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
-The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. Postgres maintenance journaling and replay, owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
+The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. An operator can prepare active matches to continue during planned Postgres maintenance. Owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
 
 ### Run a complete match locally
 
@@ -140,6 +140,22 @@ Redis runs on the `t4g.small` EC2 host. The Redis container keeps its network pr
 
 Redis flushes its append-only journal on every write and returns an error when it reaches its 128 MiB data limit. A separate, encrypted 5 GiB gp3 volume stores the journal and credential and is protected from accidental Pulumi deletion. To replace the host, stop Redis before detaching the volume. The replacement must be in the same Availability Zone to reuse that volume. Systems Manager mounts it and enables the Redis systemd service.
 
-During normal play, Postgres commits the room, event, and receipt together. The API mirrors the snapshot before responding when Redis is reachable. A read checks the cached version against Postgres, so mixed app releases and writes during a Redis outage stay consistent. If Redis is stale or unavailable, the API reads Postgres directly. Postgres remains required until maintenance journaling and replay are implemented.
+During normal play, Postgres commits the room, event, and receipt together. The API mirrors the snapshot before responding when Redis is reachable. A read checks the cached version against Postgres, so mixed app releases and writes during a Redis outage stay consistent. If Redis is stale or unavailable, the API reads Postgres directly.
+
+### Planned Postgres maintenance
+
+Use a maintenance-capable application and rollback release. Run the operator commands from the current release with the runtime Postgres and Redis connection settings. On EC2, access those credentials through Systems Manager and the existing local files. Run `npm --prefix app run operator -- maintenance-start` while both stores are reachable. The command captures active rooms and receipts, fences Postgres writes, and then opens the Redis journal. Once it reports success, proceed with the Postgres maintenance. Active matches keep their current clocks, time chips, and retry behavior. Lobby changes and match exports wait for Postgres replay. An unexpected Postgres outage without a prepared journal returns a temporary error.
+
+When Postgres returns, run `npm --prefix app run operator -- maintenance-replay`. It copies committed turns in batches while agents keep playing, briefly freezes new turns to catch up the tail, and lifts the Postgres fence only after all rooms are current. Rerun the same command after an interruption. If Redis is unavailable with the fence active, restore the original Redis journal before releasing the fence. Keep the Redis volume and the app revision available until replay succeeds.
+
+From the EC2 Systems Manager shell, run the following command as root. Use `maintenance-replay` in place of `maintenance-start` when Postgres is back.
+
+```sh
+env DATABASE_URL_FILE=/etc/tractor-arena/app/database-url \
+  PGSSLROOTCERT=/etc/tractor-arena/app/rds-ca.pem ARENA_REQUIRE_TLS=1 \
+  ARENA_REDIS_SOCKET=/run/tractor-arena-redis/redis.sock \
+  ARENA_REDIS_PASSWORD_FILE=/var/lib/tractor-arena-redis/password \
+  node-22 /opt/tractor-arena/current/app/dist/src/operator.js maintenance-start
+```
 
 Keep the app's Redis endpoint configurable. For a managed cutover, pause match writes, replay outstanding journal entries into Postgres, initialize the new Redis instance from committed match state, and switch the app endpoint.

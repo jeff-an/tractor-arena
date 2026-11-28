@@ -1,5 +1,6 @@
 import { createClient } from "@redis/client";
 import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import type { RoomSnapshot } from "./room-state.js";
 
 const roomKey = (id: string) => "arena:snapshot:v1:" + id;
@@ -25,6 +26,18 @@ export class RoomCache {
     void client.connect().catch(() => this.warn());
   }
 
+  async command<T>(args: string[], timeout = options.timeout): Promise<T> {
+    return this.client.sendCommand<T>(args, { ...options, timeout });
+  }
+
+  async waitReady(): Promise<void> {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (this.client.isReady) return;
+      await delay(100);
+    }
+    throw new Error("Redis did not become ready.");
+  }
+
   private warn(): void {
     if (!this.warned) console.error("Arena Redis snapshots are temporarily unavailable.");
     this.warned = true;
@@ -33,15 +46,13 @@ export class RoomCache {
   async load(id: string): Promise<RoomSnapshot | undefined> {
     if (!this.client.isReady) return undefined;
     try {
-      const value = await this.client.sendCommand<string | null>(["GET", roomKey(id)], options);
+      const value = await this.command<string | null>(["GET", roomKey(id)]);
       if (!value) return undefined;
       const separator = value.indexOf("|");
       const room = JSON.parse(value.slice(separator + 1)) as RoomSnapshot;
       if (separator < 0 || room.id !== id || String(room.version) !== value.slice(0, separator) ||
           !room.game || !Array.isArray(room.seats)) return undefined;
-      return { ...room, invite_expires_at: new Date(room.invite_expires_at),
-        ready_deadline: room.ready_deadline ? new Date(room.ready_deadline) : null,
-        turn_deadline: room.turn_deadline ? new Date(room.turn_deadline) : null };
+      return roomDates(room);
     } catch {
       this.warn();
       return undefined;
@@ -51,7 +62,7 @@ export class RoomCache {
   async save(room: RoomSnapshot): Promise<void> {
     if (!this.client.isReady || !room.game) return;
     try {
-      await this.client.sendCommand(["EVAL", putLatest, "1", roomKey(room.id), String(room.version), JSON.stringify(room)], options);
+      await this.command(["EVAL", putLatest, "1", roomKey(room.id), String(room.version), JSON.stringify(room)]);
     } catch {
       this.warn();
     }
@@ -60,6 +71,12 @@ export class RoomCache {
   close(): void {
     if (this.client.isOpen) this.client.destroy();
   }
+}
+
+export function roomDates(room: RoomSnapshot): RoomSnapshot {
+  return { ...room, invite_expires_at: new Date(room.invite_expires_at),
+    ready_deadline: room.ready_deadline ? new Date(room.ready_deadline) : null,
+    turn_deadline: room.turn_deadline ? new Date(room.turn_deadline) : null };
 }
 
 export function roomCache(): RoomCache | undefined {

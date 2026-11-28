@@ -21,12 +21,13 @@ export function dbConfig(): ClientConfig {
       rejectUnauthorized: true } : undefined,
     connectionTimeoutMillis: 3000,
     statement_timeout: 5000,
+    query_timeout: 6000,
     application_name: "tractor-arena",
   };
 }
 
 export function makePool() {
-  return new pg.Pool({ ...dbConfig(), max: 8, idleTimeoutMillis: 30_000 });
+  return new pg.Pool({ ...dbConfig(), max: 8, idleTimeoutMillis: 30_000, allowExitOnIdle: true });
 }
 
 export async function transaction<T>(pool: pg.Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {

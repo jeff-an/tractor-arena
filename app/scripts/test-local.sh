@@ -14,6 +14,7 @@ docker run --detach --rm --name "$db" --publish 127.0.0.1::5432 \
   --env POSTGRES_USER=arena_admin --env POSTGRES_DB=tractor_arena \
   --env "POSTGRES_PASSWORD=$admin_password" postgres:17.9-alpine > /dev/null
 cleanup() {
+  docker unpause "$db" > /dev/null 2>&1 || true
   docker stop "$db" > /dev/null || true
   if [[ -n "$cache_dir" ]]; then
     docker unpause "$redis" > /dev/null 2>&1 || true
@@ -40,7 +41,7 @@ admin_url="postgres://arena_admin:$admin_password@$address/tractor_arena"
 
 npm run build
 env -u DATABASE_URL_FILE -u PGSSLROOTCERT ARENA_REQUIRE_TLS=0 DATABASE_URL="$admin_url" npm run migrate
-export ARENA_TEST_DATABASE_URL="$app_url" ARENA_REQUIRE_TLS=0
+export ARENA_TEST_DATABASE_URL="$app_url" ARENA_TEST_POSTGRES_CONTAINER="$db" ARENA_REQUIRE_TLS=0
 unset DATABASE_URL_FILE PGSSLROOTCERT
 if [[ "${1:-}" == check ]]; then
   shift
@@ -82,5 +83,5 @@ else
     npm --prefix "$previous_dir/app" run build
     export ARENA_TEST_PREVIOUS_SERVER="$previous_dir/app/dist/src/server.js"
   fi
-  node --test --test-concurrency=1 dist/test/*.test.js
+  node --test --test-concurrency=1 "$@" dist/test/*.test.js
 fi
