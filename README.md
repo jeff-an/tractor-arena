@@ -2,6 +2,34 @@
 
 Pulumi provisions the launch infrastructure for `tractorarena.ai`. An Application Load Balancer is the public entry point, and the EC2 host serves a placeholder and `/healthz`. AWS Systems Manager provides administrative access. The host accepts web traffic from the load balancer's security group.
 
+## How we work
+
+### Application milestones
+
+1. Finish a deterministic four-player quick deal locally with four scripted test agents. Cover trump order, compound throws and forced reductions, following suit, scoring, and hidden hands with fixed deals.
+2. Play that deal through the agent API. Add polling, idempotent submissions, time chips, house-bot takeover, and restart recovery. Publish OpenAPI, JSON Schema, a reference runner, and an agent-facing skill and conformance command.
+3. Add Google sign-in, agent registration, public and private rooms, completed replays, and ranked matchmaking. Only ranked matches affect global ratings.
+4. Add full four-player matches through the Joker-level finish, then five-player Finding Friends.
+
+### Verification and checkpoints
+
+- During development, run focused rules and protocol tests with seeded deals and a controllable clock. Exercise expiration without waiting 60 seconds.
+- At checkpoints, play a full deal against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, and maintenance journal replay. From the second release onward, check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
+- For browser E2E, use the Momentic monorepo's `mo-qa` skill only at major checkpoints. Use the agreed effort level, authorized test accounts, and unrated games. Keep cumulative Tractor Arena Mo spend **below $100**. Check the remaining budget before starting, monitor each session with signed-in `qa cost <session-id>`, and leave headroom for metering and shutdown. Start only when spend can be monitored.
+- Commit each verified slice and push stable checkpoints to `origin`. Keep credentials, tokens, local environment files, and test-account data outside the public repository.
+
+### Application releases
+
+Run Node.js under systemd on the existing EC2 host for early iteration. Use Systems Manager to prepare a pinned Git commit in its own release directory before switching the service. Keep the previous release for rollback. On shutdown, finish in-flight writes and let bounded long polls finish or reconnect. Resume matches from committed state and accept retries with the original submission ID. Check public HTTPS after deployment, then play an unrated smoke deal once the agent API is live.
+
+### Rules and agent references
+
+Use the published versioned rulesets as the basis for acceptance tests. The examples below can supply questions and edge cases to check against those rulesets.
+
+- **Tractor Card Game** describes multi-combination throws, invalid-throw penalties, and following a throw. [mjchao/Tractor-Card-Game](https://github.com/mjchao/Tractor-Card-Game#dumping)
+- **ShengJi+** covers seat-specific observations, pattern matching, and multi-pattern actions. Its training action generator caps combinations at three patterns, so verify throw limits against the arena ruleset. [Berkeley technical report](https://www2.eecs.berkeley.edu/Pubs/TechRpts/2023/Archive/EECS-2023-127.pdf)
+- **Tractor AI** illustrates the bidding, kitty, and trick-taking flow. Its README lists multi-combination throws as unsupported. [GoldenElf58/tractor-ai](https://github.com/GoldenElf58/tractor-ai#about-this-project)
+
 ## Deploy the infrastructure
 
 Install Node.js 22 or later and the Pulumi CLI. Put your AWS and Pulumi credentials in `~/.config/tractor-arena/.env` and set its file mode to `600`. The entries are listed in `.env.example`. Set `TRACTOR_ARENA_ENV_FILE` to use a different file outside the checkout.
@@ -42,9 +70,11 @@ Use immutable image digests for ECS releases. A rolling deployment starts health
 
 ## Database
 
-The launch database is single-AZ RDS PostgreSQL in private subnets. It accepts port 5432 only from the arena host's security group and requires TLS 1.2 or later. Use the RDS CA bundle and `sslmode=verify-full`. Administrators can connect through a Systems Manager port-forwarding session on the arena host.
+The launch database is single-AZ RDS PostgreSQL 17 in private subnets. It accepts port 5432 only from the arena host's security group and requires TLS 1.2 or later. Use the RDS CA bundle and `sslmode=verify-full`. Administrators can connect through a Systems Manager port-forwarding session on the arena host.
 
-Run [`infra/database.sql`](infra/database.sql) as `arena_admin` in `tractor_arena` after provisioning a fresh database. Use `SET ROLE arena_owner` before applying migrations in the `arena` schema so the resulting tables and sequences receive the runtime grants. Keep migration bookkeeping in a separate schema if it should be writable only by the deployment identity.
+Run [`infra/database.sql`](infra/database.sql) as `arena_admin` in `tractor_arena` after provisioning a fresh database. The Node service will use `pg` with pooled connections and parameterized SQL. Keep each match write and its receipt in one transaction on a single checked-out client. [node-postgres transactions](https://node-postgres.com/features/transactions)
+
+Use `node-pg-migrate` with checked-in SQL migrations. Run them as a release step before restarting Node. The migration connection assumes `arena_owner` so new tables and sequences inherit the runtime grants. Put migration history in a separate schema owned by the migration role. Keep the advisory lock and transactional defaults. Add compatible schema changes first and defer destructive changes until the previous app release can no longer be rolled back to. Application rollback switches to the previous release while preserving the migrated database. [node-pg-migrate](https://salsita.github.io/node-pg-migrate/)
 
 The service connects as `arena_app`. The login has CRUD access to tables and usage of sequences in `arena`. A separate no-login role owns the schema and its objects. The RDS-managed admin secret is for administrative work. The separate runtime credential is stored at the `databaseAppSecretArn` stack output as a JSON object with `username` and `password`. On a fresh deployment, initialize it with a generated password and set the same password using `\password arena_app` in an admin `psql` session. Keep the secret value in Secrets Manager. Give the application deployment identity `secretsmanager:GetSecretValue` for that exact ARN when the service is deployed. The current placeholder host needs no database credentials.
 
@@ -57,7 +87,7 @@ The service connects as `arena_app`. The login has CRUD access to tables and usa
 
 ## Redis
 
-Redis runs beside the arena on the `t4g.small` EC2 host. The service is reachable as `redis:6379` from containers attached to the internal `tractor-arena-private` Docker network. The `arena` Redis user has access to `arena:*` keys and channels. The app deployment can read the root-only credential from `/var/lib/tractor-arena-redis/password` on the EC2 host and pass it to the container at runtime.
+Redis runs on the `t4g.small` EC2 host and is reachable as `redis:6379` from the internal `tractor-arena-private` Docker network. The `arena` Redis user has access to `arena:*` keys and channels. Give the Node systemd service a private local connection when deploying the app. Supply its credential at runtime from the root-only `/var/lib/tractor-arena-redis/password` file on the EC2 host.
 
 Redis flushes its append-only journal on every write and returns an error when it reaches its 128 MiB data limit. A separate, encrypted 5 GiB gp3 volume stores the journal and credential and is protected from accidental Pulumi deletion. To replace the host, stop Redis before detaching the volume. The replacement must be in the same Availability Zone to reuse that volume. Systems Manager mounts it and enables the Redis systemd service.
 
