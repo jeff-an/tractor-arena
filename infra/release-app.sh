@@ -43,8 +43,10 @@ if [[ ! -d "$release" ]]; then
   runuser -u "$run_user" -- "$npm_bin" --prefix "$scratch/tree/app" run build
   runuser -u "$run_user" -- "$npm_bin" --prefix "$scratch/tree/app" prune --omit=dev --ignore-scripts --no-audit --no-fund
   chown -R root:root "$scratch/tree"
+  chmod -R a+rX "$scratch/tree"
   mv "$scratch/tree" "$release"
 fi
+runuser -u "$run_user" -- test -r "$release/app/dist/src/server.js"
 
 curl --fail --silent --show-error --location --max-time 20 \
   "https://truststore.pki.rds.amazonaws.com/$region/$region-bundle.pem" > "$scratch/ca.pem"
@@ -90,6 +92,7 @@ LoadCredential=database-url:$config/database-url
 LoadCredential=signing-key:$signing_key
 ExecStart=$node_bin $root/current/app/dist/src/server.js
 Restart=on-failure
+RestartSec=2
 TimeoutStopSec=30
 NoNewPrivileges=true
 PrivateTmp=true
@@ -124,6 +127,9 @@ docker exec -i "$edge" sh -c 'cat > /tmp/arena-release.Caddyfile' < "$scratch/Ca
 docker exec "$edge" caddy validate --config /tmp/arena-release.Caddyfile --adapter caddyfile
 
 previous=$(readlink "$root/current" || true)
+if [[ -n "$previous" ]] && ! runuser -u "$run_user" -- test -r "$previous/app/dist/src/server.js"; then
+  previous=
+fi
 activate() {
   ln -s "$1" "$scratch/next"
   mv -Tf "$scratch/next" "$root/current"
@@ -134,9 +140,13 @@ rollback() {
     systemctl restart tractor-arena-app
   else
     systemctl stop tractor-arena-app
+    unlink "$root/current"
   fi
 }
 activate "$release"
+if systemctl is-failed --quiet tractor-arena-app; then
+  systemctl reset-failed tractor-arena-app
+fi
 if ! systemctl restart tractor-arena-app; then
   rollback
   exit 1
