@@ -1,0 +1,5 @@
+:80 {
+    respond /healthz "ok" 200
+    respond / "Tractor Arena" 200
+    respond 404
+}

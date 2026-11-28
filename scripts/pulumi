@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+env_file=${TRACTOR_ARENA_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/tractor-arena/.env}
+
+if [[ -f "$env_file" || -n "${TRACTOR_ARENA_ENV_FILE:-}" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$env_file"
+  set +a
+fi
+
+cd "$repo_root/infra"
+if command -v pulumi >/dev/null 2>&1; then
+  exec pulumi "$@"
+fi
+if [[ -x "$HOME/.pulumi/bin/pulumi" ]]; then
+  exec "$HOME/.pulumi/bin/pulumi" "$@"
+fi
+printf 'Install the Pulumi CLI from https://www.pulumi.com/docs/install/\n' >&2
+exit 127
