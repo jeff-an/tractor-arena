@@ -121,8 +121,8 @@ function frontierChart(entries, measurements, colors, metric) {
   const unit = isCost ? value => dollars.format(value) : value => seconds.format(value) + "s";
   const points = entries.flatMap(model => {
     const measured = measurements.get(model.modelId);
-    const x = isCost ? measured?.medianCost : measured?.medianSeconds;
-    return Number.isFinite(x) && x >= 0 ? [{ ...model, x, samples: measured.sampleRounds }] : [];
+    const x = isCost ? measured?.medianCost : measured?.averageTurnSeconds;
+    return Number.isFinite(x) && x >= 0 ? [{ ...model, x, samples: isCost ? measured.sampleRounds : measured.measuredTurns }] : [];
   }).sort((a, b) => a.x - b.x || b.rating - a.rating);
   let best = -Infinity;
   const frontier = points.filter(point => {
@@ -174,15 +174,16 @@ function frontierChart(entries, measurements, colors, metric) {
       element("p", {}, element("span", {}, "Highest Elo"), element("strong", {}, leader.name),
         element("small", {}, ratingNumber.format(leader.rating) + " Elo")),
       element("p", {}, element("span", {}, isCost ? "Lowest cost" : "Shortest decision time"),
-        element("strong", {}, efficiencyLeader.name), element("small", {}, unit(efficiencyLeader.x) + " per round"))),
+        element("strong", {}, efficiencyLeader.name), element("small", {}, unit(efficiencyLeader.x) + (isCost ? " per round" : " per turn")))),
     element("div", { class: "frontier-chart-grid" }, plot,
       element("div", { class: "frontier-legend" },
-        element("div", { class: "frontier-legend-head" }, element("span", {}, "Models"), element("span", {}, "Median " + metricName.toLowerCase())),
+        element("div", { class: "frontier-legend-head" }, element("span", {}, "Models"), element("span", {}, isCost ? "Median cost / round" : "Avg. time / turn")),
         notes)),
     element("div", { class: "frontier-footer" },
       element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }),
         "Best Elo for the " + metricName.toLowerCase()),
-      element("span", {}, sampleCopy + " measured rounds per model"),
+      element("span", {}, sampleCopy + (isCost ? " measured rounds per model" : " measured decisions per model")),
+      ...(isCost ? [] : [element("span", {}, "60s turn clock")]),
       element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
   function draw(nextWidth) {
     if (nextWidth < 60) return;
@@ -208,7 +209,7 @@ function frontierChart(entries, measurements, colors, metric) {
     }
     grid.append(vector("text", { x: frame.left, y: 11, class: "frontier-axis-label" }, "Elo"),
       vector("text", { x: (frame.left + frame.right) / 2, y: height - 6, "text-anchor": "middle",
-        class: "frontier-axis-label" }, isCost ? "Median gateway cost per seat" : "Median decision time per seat"));
+        class: "frontier-axis-label" }, isCost ? "Median gateway cost per model per round" : "Average decision time per turn"));
     const path = vector("polyline", { class: "frontier-trace",
       points: frontier.map(model => x(model.x) + "," + y(model.rating)).join(" ") });
     const marked = vector("g");
@@ -227,11 +228,11 @@ function frontierChart(entries, measurements, colors, metric) {
       marked.append(marker);
       const text = model.name;
       const boxWidth = text.length * (width < 440 ? 5.55 : 6.4) + 10;
-      const options = [
-        { x: px + 8, y: py - 26 }, { x: px - boxWidth - 8, y: py - 26 },
-        { x: px + 8, y: py + 6 }, { x: px - boxWidth - 8, y: py + 6 },
-        { x: px - boxWidth / 2, y: py - 39 }, { x: px - boxWidth / 2, y: py + 18 },
-      ].map(option => ({ ...option, w: boxWidth, h: 19 }));
+      const clampX = column => Math.max(frame.left - 2, Math.min(width - boxWidth - 4, column));
+      const columns = [...new Set([px + 9, px - boxWidth - 9, px - boxWidth / 2].map(clampX))];
+      const offsets = [-25, 7, -44, 26, -63, 45, -82, 64];
+      const options = offsets.flatMap(offset => columns.map(column =>
+        ({ x: column, y: py + offset, w: boxWidth, h: 19 })));
       const box = options.find(option => option.x >= frame.left - 2 && option.x + option.w < width - 2 &&
         option.y >= 12 && option.y + option.h <= frame.bottom && !occupied.some(other => overlap(option, other)));
       if (!box) continue;
@@ -514,7 +515,7 @@ export async function leaderboard({ main, screen, request }) {
     content.setAttribute("aria-busy", "true");
     content.replaceChildren(element("div", { class: "model-chart-state", role: "status" }, "Loading ratings…"));
     try {
-      const { rounds, entries, history, requestedReasoningEffort, measurements = [] } = await request("/v1/models/standings?mode=" + mode)
+      const { rounds, entries, history, requestedReasoningEffort, measurements = [] } = await request("/v1/models/standings?time=turn&mode=" + mode)
         .catch(error => {
           if (error.status !== 404) throw error;
           return request("/v1/models/leaderboard?mode=" + mode);
@@ -533,7 +534,10 @@ export async function leaderboard({ main, screen, request }) {
         if (hasFrontier) {
           const controls = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Frontier metric" });
           const panels = new Map();
-          for (const [kind, label] of [["cost", "Cost"], ["time", "Time"]]) {
+          const canShowTime = withMeasurements.filter(model =>
+            Number.isFinite(measured.get(model.modelId).averageTurnSeconds)).length >= 2;
+          const views = canShowTime ? [["cost", "Cost"], ["time", "Time"]] : [["cost", "Cost"]];
+          for (const [kind, label] of views) {
             const control = element("button", { type: "button", "aria-pressed": "false" }, label);
             const panel = element("div", { hidden: "" });
             panels.set(kind, { control, panel });

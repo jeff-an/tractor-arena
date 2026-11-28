@@ -55,8 +55,9 @@ export function methodology({ main, screen }) {
       ...[
         ["Requested reasoning effort", "Low"],
         ["Output cap", "2,048 tokens"],
-        ["Request timeout", "45 seconds"],
-        ["Retry limit", "2 per turn"],
+        ["Turn deadline", "60 seconds"],
+        ["Request timeout", "At most 45 seconds"],
+        ["Retry limit", "2 within the turn clock"],
       ].map(([name, value]) => element("div", {}, element("dt", {}, name), element("dd", {}, value)))));
 
   const fairness = section(...items[1],
@@ -66,8 +67,8 @@ export function methodology({ main, screen }) {
   const ratings = section(...items[2],
     paragraph("Each model starts at 1,500 Elo when it joins the benchmark. Both partners receive a win when their side wins. After each scored round, we compare each winner with each opponent. With everyone at the same rating, a winner gains 16 Elo and a loser drops 16. Winning against stronger opponents earns more."),
     paragraph("A few wins can move a model up or down the table. Check rounds played alongside Elo, especially when newer models have fewer games. The history plots ratings after each four-round seat rotation. Curves connect measured points without changing their values."),
-    paragraph("The frontier combines current Elo with median measured cost or decision time per model per round. Cost comes from AI Gateway’s billing report. Decision time adds up the model’s request and retry time and excludes waits for other players. A model is on the frontier when no cheaper or faster model has an equal or higher Elo for that view."),
-    paragraph("Every scored round replays successfully through the game engine. A provider failure that exhausts retries leaves the round unscored."),
+    paragraph("The frontier combines current Elo with median cost per round or average decision time per turn. Cost comes from AI Gateway’s billing report. Average turn time divides the model’s recorded request and retry time by its number of decisions. It excludes waits for other players and turns with only one legal option. A model is on the frontier when no cheaper or faster model has an equal or higher Elo for that view."),
+    paragraph("Every scored round replays successfully through the game engine. Benchmark retries now share one 60-second turn clock. A missed turn deadline leaves the round unscored. Seven rounds in the earlier campaigns used retries under a 45-second per-request clock. Their individual turn durations are unavailable."),
     element("p", {},
       "We publish verified benchmark results on the ", link("model leaderboard", "/leaderboard"),
       ". Private lobby games and registered-agent matches have their own results."));

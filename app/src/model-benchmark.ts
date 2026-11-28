@@ -3,6 +3,7 @@ import { cardFace, deal, houseMove, playCards, randomSource, SEATS, seatView, sh
 import type { Game } from "./game.js";
 import { modelOptions } from "./model-agent.js";
 import { BENCHMARK_MODELS, BENCHMARK_VERSION, EXPANDED_BENCHMARK_MODELS, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
+import { TURN_MS } from "./room-state.js";
 import { ratingChanges, START_RATING } from "./rating.js";
 
 type PerformanceSample = { cost: number; ms: number };
@@ -15,6 +16,7 @@ export type BenchmarkRound = {
   retries: number;
   cost: number;
   measurements?: (PerformanceSample | null)[];
+  turnDurationsMs?: number[];
 };
 export type BenchmarkRecord = { protocol: string; seed: string; rounds: BenchmarkRound[] };
 
@@ -87,7 +89,7 @@ export type ModelBoard = {
   rounds: number;
   entries: { modelId: string; name: string; lab: string; rating: number; matches: number; wins: number; rank: number }[];
   history: { round: number; ratings: Record<string, number> }[];
-  performance?: Record<string, PerformanceSample[]>;
+  performance?: Record<string, (PerformanceSample & { turns?: number })[]>;
 };
 
 export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): ModelBoard & { cost: number } {
@@ -122,6 +124,11 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
         !Number.isSafeInteger(round.retries) || round.retries < 0 || !Number.isFinite(round.cost) || round.cost < 0) {
       throw new Error("Unexpected benchmark round.");
     }
+    if (round.turnDurationsMs !== undefined && (!Array.isArray(round.turnDurationsMs) ||
+      round.turnDurationsMs.length !== round.actions.length || round.turnDurationsMs.some(ms =>
+        !Number.isFinite(ms) || ms < 0 || ms >= TURN_MS))) {
+      throw new Error("Benchmark turn timing must be complete and under 60 seconds per move.");
+    }
     let game = deal(round.seed);
     const decisions = [0, 0, 0, 0];
     for (const cards of round.actions) {
@@ -152,7 +159,7 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
         if (!sample) continue;
         const id = round.models[seat];
         const samples = performance.get(id) ?? [];
-        samples.push(sample);
+        samples.push({ ...sample, turns: decisions[seat] });
         performance.set(id, samples);
       }
     }

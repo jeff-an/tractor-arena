@@ -74,7 +74,13 @@ test("expanded campaigns rotate all seats and balance every teammate pair", () =
     assert.equal(measurements.length, 40);
     assert.equal(measurements.filter(sample => sample.cost === 0.003).length, 10);
   }
-  expanded.rounds[0].measurements![0]!.ms = -1;
+  const first = expanded.rounds[0];
+  first.turnDurationsMs = first.actions.map(() => 2_000);
+  assert.equal(scoreBenchmark(expanded, earlier).rounds, 72);
+  first.turnDurationsMs[0] = 60_000;
+  assert.throws(() => scoreBenchmark(expanded, earlier), /turn timing/);
+  first.turnDurationsMs[0] = 2_000;
+  first.measurements![0]!.ms = -1;
   assert.throws(() => scoreBenchmark(expanded, earlier), /measurements/);
   assert.equal(board.entries.reduce((sum, entry) => sum + entry.wins, 0), 144);
 });

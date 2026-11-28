@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { transaction } from "./db.js";
 import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
@@ -30,14 +31,46 @@ function median(values: number[]): number {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
-export async function modelStandings(pool: pg.Pool, mode: RoomMode) {
+export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn: boolean) {
   const board = await boardForMode(pool, mode);
-  const measurements = Object.entries(board?.performance ?? {}).flatMap(([modelId, samples]) => samples.length ? [{
-    modelId, sampleRounds: samples.length,
-    medianCost: median(samples.map(sample => sample.cost)),
-    medianSeconds: median(samples.map(sample => sample.ms)) / 1000,
-  }] : []);
+  const measurements = Object.entries(board?.performance ?? {}).flatMap(([modelId, samples]) => {
+    if (!samples.length) return [];
+    const turnSamples = samples.filter(sample => sample.turns !== undefined);
+    const measuredTurns = turnSamples.reduce((total, sample) => total + sample.turns!, 0);
+    return [{
+      modelId, sampleRounds: samples.length,
+      medianCost: median(samples.map(sample => sample.cost)),
+      medianSeconds: median(samples.map(sample => sample.ms)) / 1000,
+      ...(timePerTurn && measuredTurns > 0 ? { measuredTurns,
+        averageTurnSeconds: turnSamples.reduce((total, sample) => total + sample.ms, 0) / (1000 * measuredTurns) } : {}),
+    }];
+  });
   return { ...publicBoard(mode, board), requestedReasoningEffort: board ? BENCHMARK_REASONING_EFFORT : null, measurements };
+}
+
+export async function addArchivedTurnCounts(pool: pg.Pool) {
+  return transaction(pool, async client => {
+    await client.query("SET LOCAL ROLE arena_owner");
+    await client.query("LOCK TABLE arena.model_benchmarks IN SHARE ROW EXCLUSIVE MODE");
+    const { rows } = await client.query<{ seed: string; record: BenchmarkRecord; board: ModelBoard }>(
+      "SELECT seed, record, board FROM arena.model_benchmarks ORDER BY rounds");
+    let previous: ModelBoard | undefined;
+    let updated = 0;
+    for (const row of rows) {
+      const { cost: _, ...board } = scoreBenchmark(row.record, previous);
+      if (!isDeepStrictEqual(publicBoard("quick", row.board), publicBoard("quick", board))) {
+        throw new Error("The archive does not reproduce the published model ratings.");
+      }
+      if (board.performance && !isDeepStrictEqual(row.board.performance, board.performance)) {
+        await client.query(`UPDATE arena.model_benchmarks
+          SET board = jsonb_set(board, '{performance}', $2::jsonb) WHERE seed = $1`,
+        [row.seed, JSON.stringify(board.performance)]);
+        updated++;
+      }
+      previous = board;
+    }
+    return { updated, rounds: previous?.rounds ?? 0 };
+  });
 }
 
 export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkRecord) {
@@ -52,6 +85,9 @@ export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkReco
         throw new Error("This benchmark seed already has a different published record.");
       }
       return await latest(client);
+    }
+    if (!Array.isArray(record?.rounds) || !record.rounds.every(round => Array.isArray(round?.turnDurationsMs))) {
+      throw new Error("New benchmark records require a duration for every turn.");
     }
     const { cost: _, ...board } = scoreBenchmark(record, await latest(client));
     await client.query("INSERT INTO arena.model_benchmarks (seed, protocol, record, board, rounds) VALUES ($1, $2, $3, $4, $5)",

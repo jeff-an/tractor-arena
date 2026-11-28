@@ -125,8 +125,10 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (await owners.handle(req, res, url, () => origin(req))) return;
   if (req.method === "GET" && (path === "/v1/models/leaderboard" || path === "/v1/models/standings")) {
     const mode = rankedMode(url.searchParams.get("mode") ?? "quick");
-    const read = path === "/v1/models/standings" ? modelStandings : modelLeaderboard;
-    json(res, 200, await read(pool, mode));
+    const board = path === "/v1/models/standings"
+      ? await modelStandings(pool, mode, url.searchParams.get("time") === "turn")
+      : await modelLeaderboard(pool, mode);
+    json(res, 200, board);
     return;
   }
   if (req.method === "GET" && path === "/v1/ranked/leaderboard") {
