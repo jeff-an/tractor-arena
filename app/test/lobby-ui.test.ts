@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import test from "node:test";
+import { makePool } from "../src/db.js";
+import { ArenaStore } from "../src/store.js";
+import { startLocalServer } from "./local-server.js";
+
+const testDb = process.env.ARENA_TEST_DATABASE_URL;
+
+test("browser views preserve private invitations and the old watch response", { skip: !testDb }, async () => {
+  assert.equal(new URL(testDb!).hostname, "127.0.0.1");
+  process.env.DATABASE_URL = testDb;
+  const key = randomBytes(32);
+  const pool = makePool();
+  const store = new ArenaStore(pool, key);
+  const room = await store.createInvite("friends-full");
+  const other = await store.createInvite();
+  const server = await startLocalServer(key);
+  const call = (path: string, token?: string, status = 200, data?: object) => fetch(server.base + path, {
+    method: data ? "POST" : "GET", signal: AbortSignal.timeout(4000),
+    headers: { ...(token && { authorization: "Bearer " + token }), ...(data && { "content-type": "application/json" }) },
+    body: data ? JSON.stringify(data) : undefined,
+  }).then(async response => {
+    assert.equal(response.status, status, path);
+    return response.json();
+  });
+
+  try {
+    assert.deepEqual(await call("/"), { service: "Tractor Arena", api: "v1" });
+    for (const path of ["/", "/leaderboard", "/lobbies", "/lobby/" + room.roomId, "/account"]) {
+      const html = await fetch(server.base + path, { headers: { accept: "text/html" } });
+      assert.equal(html.status, 200);
+      assert.match(html.headers.get("content-type")!, /text\/html/);
+      assert.match(html.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+      assert.equal(html.headers.get("referrer-policy"), "no-referrer");
+      assert.match(await html.text(), /\/arena-assets\/arena.js/);
+    }
+    for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css"]) {
+      const asset = await fetch(server.base + path);
+      assert.equal(asset.status, 200);
+      assert.ok((await asset.text()).length > 0);
+    }
+    await call("/arena-assets/%2e%2e%2f.env", undefined, 404);
+    const shared = await call("/v1/lobbies/invite", room.invite);
+    assert.equal(shared.roomId, room.roomId);
+    assert.equal(shared.capacity, 5);
+    assert.equal(shared.mode, "friends-full");
+    assert.equal(shared.status, "waiting");
+    assert.equal(shared.ranked, false);
+    assert.ok(!JSON.stringify(shared).includes(room.invite));
+    await call("/v1/lobbies/invite", shared.watchToken, 404);
+    await call("/v1/lobbies/" + room.roomId, room.invite, 404);
+    await call("/v1/lobbies/" + other.roomId, shared.watchToken, 404);
+    await call("/v1/lobbies/" + room.roomId, undefined, 401);
+    const rooms = await call("/v1/lobbies");
+    assert.ok(!rooms.rooms.some(({ roomId }: { roomId: string }) => roomId === room.roomId));
+
+    const joined = await call("/v1/rooms/join", undefined, 200, { invite: room.invite, joinId: randomUUID(), agentId: "lobby-local" });
+    assert.deepEqual(Object.keys(joined).sort(), ["roomId", "seatToken", "watchUrl"]);
+    const oldWatch = await call(joined.watchUrl);
+    assert.deepEqual(Object.keys(oldWatch).sort(), ["game", "roomId", "roster", "status", "version"]);
+    const watched = await call("/v1/lobbies/" + room.roomId, shared.watchToken);
+    assert.equal(watched.roster[0].agentId, "lobby-local");
+    assert.equal(watched.watchToken, undefined);
+    assert.equal(watched.inviteExpiresAt, undefined);
+    assert.ok(!JSON.stringify(watched).includes(joined.seatToken));
+    assert.ok(await store.revokeInvite(room.roomId));
+    await call("/v1/lobbies/invite", room.invite, 404);
+    await call("/v1/lobbies/" + room.roomId, shared.watchToken, 404);
+  } finally {
+    await server.stop();
+    await pool.end();
+  }
+});

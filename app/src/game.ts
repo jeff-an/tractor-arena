@@ -170,6 +170,19 @@ function runsOfLength(pairs: Pair[], length: number, mask: number): number[] {
 
 const selectedPairs = (pairs: Pair[], mask: number) => pairs.filter((_, index) => mask & (1 << index));
 
+export function tractorLeads(hand: number[], trump: Trump): number[][] {
+  const leads: number[][] = [];
+  for (const suit of [...SUITS, "trump"] as const) {
+    const pairs = pairsIn(hand.filter(card => effectiveSuit(card, trump) === suit), trump);
+    for (let length = 2; length <= pairs.length; length++) {
+      for (const mask of runsOfLength(pairs, length, (1 << pairs.length) - 1)) {
+        leads.push(selectedPairs(pairs, mask).flatMap(pair => pair.cards));
+      }
+    }
+  }
+  return leads;
+}
+
 function components(cards: readonly Card[], trump: Trump): Component[] {
   const pairs = pairsIn(cards, trump);
   let remaining = (1 << pairs.length) - 1;

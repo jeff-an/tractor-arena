@@ -20,8 +20,12 @@ try {
     }
   } else {
     const store = new ArenaStore(pool, signingKey());
-    if (operation === "invite" && (id === undefined || id === "" || id === "full" || id === "friends" || id === "friends-full")) {
-      console.log(JSON.stringify(await store.createInvite(id ? id : "quick")));
+    if ((operation === "invite" || operation === "invite-link") &&
+        (id === undefined || id === "" || id === "quick" || id === "full" || id === "friends" || id === "friends-full")) {
+      const invitation = await store.createInvite(id || "quick");
+      const url = new URL("/lobby/" + invitation.roomId, process.env.ARENA_PUBLIC_URL ?? "http://127.0.0.1:3000");
+      url.hash = new URLSearchParams({ invite: invitation.invite }).toString();
+      console.log(JSON.stringify(operation === "invite" ? invitation : { ...invitation, inviteUrl: url.href }));
     } else if (operation === "export" && id) {
       console.log(JSON.stringify(await store.exportMatch(id)));
     } else if (operation === "export-decisions" && id) {
@@ -31,7 +35,7 @@ try {
     } else if (operation === "revoke" && id) {
       if (!await store.revokeInvite(id)) throw new Error("No open room found.");
     } else {
-      throw new Error("Use invite [full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
+      throw new Error("Use invite or invite-link [quick|full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
     }
   }
 } finally {

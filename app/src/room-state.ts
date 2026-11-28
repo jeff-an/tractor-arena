@@ -64,7 +64,7 @@ export const statusFor = (mode: RoomMode, status: Status, ranked = false): Varia
 export const WAITING_STATUSES = ROOM_MODES.flatMap((mode) => [statusFor(mode, "waiting"), statusFor(mode, "waiting", true)]);
 export const PLAYING_STATUSES = ROOM_MODES.flatMap((mode) => [statusFor(mode, "playing"), statusFor(mode, "playing", true)]);
 export const isRanked = (room: Room) => room.status.startsWith("ranked-");
-export const modeOf = (room: Room): RoomMode => {
+export const modeOf = (room: Pick<Room, "status">): RoomMode => {
   const status = room.status.replace(/^ranked-/, "");
   if (status.startsWith("friends-full-")) return "friends-full";
   if (status.startsWith("friends-")) return "friends";

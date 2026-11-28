@@ -14,6 +14,7 @@ import { roomCache } from "./redis-cache.js";
 import { ArenaError, ROOM_MODES } from "./room-state.js";
 import type { RoomMode } from "./room-state.js";
 import { ArenaStore } from "./store.js";
+import { serveUi } from "./ui.js";
 
 const pool = makePool();
 pool.on("error", () => console.error("An idle database connection closed unexpectedly."));
@@ -102,6 +103,7 @@ async function poll(room: string, token: string, req: IncomingMessage, res: Serv
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://arena");
   const path = url.pathname;
+  if (serveUi(req, res, path)) return;
   if (req.method === "GET" && (path === "/healthz" || path === "/")) {
     json(res, 200, { service: "Tractor Arena", api: "v1" });
     return;
@@ -139,6 +141,19 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (ticket && UUID.test(ticket[1]) && (req.method === "GET" || req.method === "DELETE")) {
     const credential = agentCredentialHash(req.headers.authorization);
     json(res, 200, await ranked.ticket(ticket[1].toLowerCase(), credential, req.method === "DELETE"));
+    return;
+  }
+  if (req.method === "GET" && path === "/v1/lobbies") {
+    json(res, 200, await store.liveLobbies());
+    return;
+  }
+  if (req.method === "GET" && path === "/v1/lobbies/invite") {
+    json(res, 200, await store.lobbyInvitation(bearer(req)));
+    return;
+  }
+  const lobby = /^\/v1\/lobbies\/([^/]+)$/.exec(path);
+  if (req.method === "GET" && lobby && UUID.test(lobby[1])) {
+    json(res, 200, await store.lobby(lobby[1].toLowerCase(), bearer(req)));
     return;
   }
   if (req.method === "POST" && (path === "/v1/rooms/join" || path === "/v1/rooms/registered-join")) {

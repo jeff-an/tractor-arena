@@ -293,6 +293,44 @@ export class ArenaStore {
       game: room.game ? spectatorGame(room.game) : null };
   }
 
+  private lobbyView(room: RoomSnapshot) {
+    const { id, version, ready_id, ready_deadline, turn_deadline, seats, game } = room;
+    return { roomId: id, version, status: roomStatus(room), mode: modeOf(room), ranked: isRanked(room),
+      capacity: tableSeats(modeOf(room)).length, readyDeadline: ready_deadline, turnDeadline: turn_deadline,
+      roster: roster(seats, ready_id), game: game ? spectatorGame(game) : null };
+  }
+
+  async lobby(id: string, token: string) {
+    const kind = this.requireWatchToken(id, token);
+    const room = await this.snapshot(id);
+    if (capabilityOf(room) !== kind) throw new ArenaError(404, "Room unavailable.");
+    return this.lobbyView(room);
+  }
+
+  async lobbyInvitation(token: string) {
+    const { rows } = await this.pool.query<Pick<Room, "id" | "status">>(`
+      SELECT id, status FROM arena.rooms WHERE invite_hash = $1
+        AND invite_expires_at > clock_timestamp() AND status <> 'closed'
+    `, [hashToken(token)]);
+    const found = rows[0];
+    if (!found || found.status.startsWith("ranked-")) throw new ArenaError(404, "Invitation unavailable.");
+    const room = await this.snapshot(found.id);
+    return { ...this.lobbyView(room), watchToken: roomToken(this.key, "view", capabilityOf(room), room.id),
+      inviteExpiresAt: room.invite_expires_at };
+  }
+
+  async liveLobbies() {
+    const statuses = PLAYING_STATUSES.filter((status) => status.startsWith("ranked-"));
+    const { rows } = await this.pool.query<Pick<Room, "id" | "status"> & { created_at: Date | null }>(`
+      SELECT id, status, created_at FROM arena.rooms WHERE status = ANY($1::text[])
+      ORDER BY created_at DESC NULLS LAST, id LIMIT 25
+    `, [statuses]);
+    return { rooms: rows.map((room) => ({
+      roomId: room.id, mode: modeOf(room), watchToken: roomToken(this.key, "view", "ranked", room.id),
+      createdAt: room.created_at,
+    })) };
+  }
+
   async replay(id: string, token: string, after: number, limit: number) {
     const kind = this.requireWatchToken(id, token);
     const room = await this.postgresSnapshot(id);

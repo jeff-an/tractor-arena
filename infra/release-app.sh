@@ -120,7 +120,15 @@ systemctl daemon-reload
 
 cat > "$scratch/Caddyfile" <<CADDY
 :80 {
-    @api path /v1/* /readyz
+    @browserHome {
+        path /
+        header Accept *text/html*
+    }
+    handle @browserHome {
+        rewrite * /leaderboard
+        reverse_proxy $bridge:3000
+    }
+    @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /arena-assets/*
     handle @api {
         reverse_proxy $bridge:3000 {
             header_up X-Arena-Client-IP {http.request.header.X-Forwarded-For}

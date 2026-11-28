@@ -140,6 +140,11 @@ test("ranked rooms share admission limits, survive restart and settle a complete
     await ticket(first.token, first.queueId, "DELETE", 409);
     assert.equal((await pool.query("SELECT status FROM arena.rooms WHERE id = $1", [room])).rows[0].status, "ranked-playing");
 
+    const directory = await call<{ rooms: { roomId: string; watchToken: string }[] }>("/v1/lobbies");
+    const live = directory.rooms.find(entry => entry.roomId === room);
+    assert.ok(live);
+    assert.equal((await call<{ status: string }>("/v1/lobbies/" + room, { token: live.watchToken })).status, "playing");
+
     const updated = await playNext();
     assert.ok(updated);
     const currentView = await view(seats[0]);
@@ -196,6 +201,7 @@ test("ranked rooms share admission limits, survive restart and settle a complete
     assert.equal(rows[0].changes.length, 4);
     assert.equal(await ranked.settleOne(), false);
     assert.equal((await call<{ status: string }>(seats[0].watchUrl!)).status, "finished");
+    assert.ok(!(await call<{ rooms: { roomId: string }[] }>("/v1/lobbies")).rooms.some(entry => entry.roomId === room));
     assert.equal((await call<{ finalVersion: number }>(seats[0].watchUrl!.replace("/watch?", "/replay?"))).finalVersion, final.version);
     const friends = agents.slice(0, 5).map((agent) => ({ ...agent, queueId: randomUUID() }));
     for (const agent of friends) await join(agent.token, agent.queueId, "friends");

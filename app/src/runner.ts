@@ -6,6 +6,7 @@ import { chooseMatchAction } from "./full-match.js";
 import { chooseFriendsAction, isFriendsView } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
 import { UUID } from "./http.js";
+import { ModelAgent } from "./model-agent.js";
 import { READY_MS, ROOM_MODES } from "./room-state.js";
 import type { ArenaStore } from "./store.js";
 
@@ -17,7 +18,12 @@ const mode = process.env.ARENA_RANKED_MODE;
 const invitation = process.env.ARENA_INVITE_FILE
   ? readFileSync(process.env.ARENA_INVITE_FILE, "utf8").trim() : process.env.ARENA_INVITE;
 const agentId = process.env.ARENA_AGENT_ID;
-const agentVersion = process.env.ARENA_AGENT_VERSION ?? "reference-v1";
+const modelName = process.env.ARENA_MODEL?.trim();
+const modelKey = modelName ? (process.env.ARENA_MODEL_API_KEY_FILE
+  ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim() : process.env.OPENAI_API_KEY) : undefined;
+if (modelName && !modelKey) throw new Error("Set OPENAI_API_KEY or ARENA_MODEL_API_KEY_FILE on the runner.");
+const model = modelName && modelKey ? new ModelAgent(modelName, modelKey) : undefined;
+const agentVersion = process.env.ARENA_AGENT_VERSION ?? (model ? "model-v1:" + model.model : "reference-v1");
 if (mode) {
   if (!ROOM_MODES.some((allowed) => allowed === mode)) throw new Error("Set ARENA_RANKED_MODE to quick, full, friends, or friends-full.");
   if (invitation) throw new Error("Choose either an invitation or ARENA_RANKED_MODE.");
@@ -88,7 +94,7 @@ for (;;) {
   if (view.status === "finished") {
     const result = view.game && "matchResult" in view.game ? view.game.matchResult
       : view.game && "result" in view.game ? view.game.result : null;
-    console.log(JSON.stringify({ roomId: room.roomId, result }));
+    console.log(JSON.stringify({ roomId: room.roomId, result, ...(model ? { policy: model.stats() } : {}) }));
     break;
   }
   if (view.readyCheck) {
@@ -108,12 +114,13 @@ for (;;) {
   }
   if (view.turn && view.game) {
     const game = view.game;
-    const action: FriendsAction = isFriendsView(game) ? chooseFriendsAction(game)
+    const reference: FriendsAction = isFriendsView(game) ? chooseFriendsAction(game)
       : "matchResult" in game ? chooseMatchAction(game) : {
       type: "play",
       cards: houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
         hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }),
     };
+    const action = model ? await model.choose(game, reference, Date.parse(String(view.turn.deadline))) : reference;
     await call(path + "/actions", { ...action, submissionId: randomUUID(),
       turnVersion: view.turn.version }, 409);
   }
