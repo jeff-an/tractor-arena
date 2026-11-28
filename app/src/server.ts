@@ -2,8 +2,12 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
+import { Accounts, agentCredentialHash } from "./accounts.js";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
+import { googleSignIn } from "./google-sign-in.js";
+import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
+import { OwnerRoutes } from "./owner-routes.js";
 import { roomCache } from "./redis-cache.js";
 import { ArenaError } from "./room-state.js";
 import { ArenaStore } from "./store.js";
@@ -11,29 +15,14 @@ import { ArenaStore } from "./store.js";
 const pool = makePool();
 pool.on("error", () => console.error("An idle database connection closed unexpectedly."));
 const cache = roomCache();
-const store = new ArenaStore(pool, signingKey(), cache);
+const key = signingKey();
+const publicOrigin = process.env.ARENA_PUBLIC_URL ? new URL(process.env.ARENA_PUBLIC_URL).origin : "";
+const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin, googleSignIn(publicOrigin));
+const store = new ArenaStore(pool, key, cache);
 const stop = new AbortController();
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPAQUE_TOKEN = /^(?:(?:full|friends)_)?[A-Za-z0-9_-]{43}$/;
 const FRIEND_FACE = /^(?:[2-9JQKA]|10)[CDHS]$/;
-const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const pollCounts = new Map<string, number>();
-
-function json(res: ServerResponse, status: number, value: unknown): void {
-  if (res.destroyed) return;
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
-    "x-content-type-options": "nosniff",
-  });
-  res.end(JSON.stringify(value));
-}
-
-function validateString(value: unknown, pattern: RegExp, name: string): string {
-  if (typeof value !== "string" || !pattern.test(value)) throw new ArenaError(400, name + " is invalid.");
-  return value;
-}
 
 function integer(value: unknown, min: number, max: number, name: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
@@ -58,28 +47,6 @@ function origin(req: IncomingMessage): string {
     .replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/, "$1");
   if (!isIP(ip)) throw new ArenaError(400, "The client address is unavailable.");
   return ip;
-}
-
-async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
-  if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    throw new ArenaError(415, "Send application/json.");
-  }
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk);
-    length += bytes.length;
-    if (length > 8192) throw new ArenaError(413, "Request body is too large.");
-    chunks.push(bytes);
-  }
-  let result: unknown;
-  try {
-    result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new ArenaError(400, "Invalid JSON.");
-  }
-  if (!result || typeof result !== "object" || Array.isArray(result)) throw new ArenaError(400, "Send a JSON object.");
-  return result as Record<string, unknown>;
 }
 
 async function poll(room: string, token: string, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -126,14 +93,16 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     json(res, 200, { ready: true });
     return;
   }
-  if (req.method === "POST" && path === "/v1/rooms/join") {
+  if (await owners.handle(req, res, url)) return;
+  if (req.method === "POST" && (path === "/v1/rooms/join" || path === "/v1/rooms/registered-join")) {
+    const registered = path === "/v1/rooms/registered-join" ? agentCredentialHash(req.headers.authorization) : undefined;
     const input = await body(req);
     const seat = await store.join({
       invite: validateString(input.invite, OPAQUE_TOKEN, "invite"),
       joinId: validateString(input.joinId, UUID, "joinId").toLowerCase(),
       agentId: validateString(input.agentId, IDENTIFIER, "agentId"),
       agentVersion: input.agentVersion == null ? null : validateString(input.agentVersion, IDENTIFIER, "agentVersion"),
-    }, origin(req));
+    }, origin(req), registered);
     const link = "/v1/rooms/" + seat.roomId + "/watch?token=" + encodeURIComponent(seat.watchToken);
     json(res, 200, { roomId: seat.roomId, seatToken: seat.seatToken, watchUrl: (process.env.ARENA_PUBLIC_URL ?? "") + link });
     return;

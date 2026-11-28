@@ -106,9 +106,17 @@ export class ArenaStore {
     return result.rowCount === 1;
   }
 
-  async join(input: { invite: string; joinId: string; agentId: string; agentVersion: string | null }, ip: string) {
+  async join(input: { invite: string; joinId: string; agentId: string; agentVersion: string | null }, ip: string, credential?: string) {
     await this.requireLobby();
     return transaction(this.pool, async (client) => {
+      let accountAgent: string | null = null;
+      if (credential) {
+        const { rows } = await client.query<{ id: string; agent_id: string }>(
+          "SELECT id, agent_id FROM arena.registered_agents WHERE token_hash = $1 FOR SHARE", [credential]);
+        if (!rows[0]) throw new ArenaError(401, "The registered agent token is invalid.");
+        if (rows[0].agent_id !== input.agentId) throw new ArenaError(403, "The registered agent ID does not match the token.");
+        accountAgent = rows[0].id;
+      }
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended(host($1::inet), 0))", [ip]);
       const rooms = await client.query<Room>(
         "SELECT * FROM arena.rooms WHERE invite_hash = $1 FOR UPDATE", [hashToken(input.invite)]);
@@ -122,7 +130,8 @@ export class ArenaStore {
       const seatToken = this.token("seat", kind, room.id, input.joinId);
       const prior = seats.find((seat) => seat.join_id_hash === joinHash);
       if (prior) {
-        if (input.agentId !== prior.agent_id || input.agentVersion !== prior.agent_version) {
+        if (input.agentId !== prior.agent_id || input.agentVersion !== prior.agent_version ||
+            accountAgent !== (prior.registered_agent_id ?? null)) {
           throw new ArenaError(409, "The join ID is already in use.");
         }
         return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
@@ -139,9 +148,9 @@ export class ArenaStore {
       const slot = table.find((n) => !seats.some((s) => s.slot === n))!;
       await client.query(`
         INSERT INTO arena.seats
-          (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8)
-      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, mode.endsWith("full") ? 3 : 1]);
+          (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips, registered_agent_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8, $9)
+      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, mode.endsWith("full") ? 3 : 1, accountAgent]);
       if (seats.length + 1 === table.length) await openCheck(client, room.id, now);
       else await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [room.id]);
       return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
@@ -215,6 +224,7 @@ export class ArenaStore {
         seats: assignment.map((member, seat) => ({
           seat, agentId: member.agent_id, agentVersion: member.agent_version,
           ...(table.length === 4 ? { team: seat % 2 } : {}),
+          ...(member.registered_agent_id ? { registeredAgentId: member.registered_agent_id } : {}),
         })),
       });
       return { ...room, game, version, status, ready_id: null,

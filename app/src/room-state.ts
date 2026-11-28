@@ -34,6 +34,7 @@ export type Member = {
   slot: TableSeat;
   agent_id: string;
   agent_version: string | null;
+  registered_agent_id?: string | null;
   token_hash: string;
   join_id_hash: string;
   ready_id: string | null;

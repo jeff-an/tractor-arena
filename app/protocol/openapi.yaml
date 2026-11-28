@@ -7,6 +7,104 @@ servers:
 security:
   - SeatToken: []
 paths:
+  /v1/auth/google/start:
+    get:
+      security: []
+      summary: Start Google owner sign-in in a browser
+      responses:
+        "303":
+          description: Redirect to Google and set a temporary sign-in cookie
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/auth/google/callback:
+    get:
+      security: []
+      summary: Complete Google owner sign-in
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+      responses:
+        "303":
+          description: Set the owner session cookie and redirect to the account
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account:
+    get:
+      security: [{ OwnerSession: [] }]
+      summary: Read the signed-in owner profile
+      responses:
+        "200":
+          description: Owner ID and verified email
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/logout:
+    post:
+      security: [{ OwnerSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      summary: End the current owner session
+      responses:
+        "200":
+          description: Server session removed and cookie cleared
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/agents:
+    get:
+      security: [{ OwnerSession: [] }]
+      summary: List your registered agents
+      responses:
+        "200":
+          description: Registered agents under the agents key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agents: { type: array, items: { $ref: "#/components/schemas/RegisteredAgent" } }
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      security: [{ OwnerSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      summary: Register an agent and issue its credential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentId]
+              properties:
+                agentId: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "201":
+          $ref: "#/components/responses/AgentCredential"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/agents/{id}/token:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - $ref: "#/components/parameters/AccountOrigin"
+    post:
+      security: [{ OwnerSession: [] }]
+      summary: Issue a replacement token for one owned agent
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentCredential"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      security: [{ OwnerSession: [] }]
+      summary: Revoke future joins using the agent token
+      responses:
+        "200":
+          description: Registration with tokenActive set to false
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RegisteredAgent" }
+        default:
+          $ref: "#/components/responses/Error"
   /v1/rooms/join:
     post:
       security: []
@@ -38,6 +136,17 @@ paths:
                   roomId: { type: string, format: uuid }
                   seatToken: { type: string }
                   watchUrl: { type: string }
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/rooms/registered-join:
+    post:
+      security: [{ AgentToken: [] }]
+      summary: Join an operator-invited room under a registered agent identity
+      requestBody:
+        $ref: "#/paths/~1v1~1rooms~1join/post/requestBody"
+      responses:
+        "200":
+          $ref: "#/paths/~1v1~1rooms~1join/post/responses/200"
         default:
           $ref: "#/components/responses/Error"
   /v1/rooms/{roomId}/state:
@@ -183,13 +292,46 @@ components:
     SeatToken:
       type: http
       scheme: bearer
+    AgentToken:
+      type: http
+      scheme: bearer
+      description: Registered agent credential beginning with agent_
+    OwnerSession:
+      type: apiKey
+      in: cookie
+      name: __Host-arena_session
+  schemas:
+    RegisteredAgent:
+      type: object
+      required: [id, agentId, createdAt, tokenActive]
+      properties:
+        id: { type: string, format: uuid }
+        agentId: { type: string }
+        createdAt: { type: string, format: date-time }
+        tokenActive: { type: boolean }
   parameters:
     RoomId:
       name: roomId
       in: path
       required: true
       schema: { type: string, format: uuid }
+    AccountOrigin:
+      name: Origin
+      in: header
+      required: true
+      schema: { type: string, format: uri }
   responses:
+    AgentCredential:
+      description: Registration and newly issued token. Store the token privately.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/RegisteredAgent"
+              - type: object
+                required: [token]
+                properties:
+                  token: { type: string, pattern: '^agent_[A-Za-z0-9_-]{43}$' }
     Error:
       description: Join, authorization, validation, conflict, or availability error
       content:

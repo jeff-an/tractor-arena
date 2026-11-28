@@ -77,6 +77,16 @@ SupplementaryGroups=tractor-redis-clients
 SYSTEMD_REDIS
   )
 fi
+google_setup=""
+if [[ -f "$config/google-client-id" && -f "$config/google-client-secret" ]]; then
+  google_setup=$(cat <<SYSTEMD_GOOGLE
+Environment=ARENA_GOOGLE_CLIENT_ID_FILE=%d/google-client-id
+Environment=ARENA_GOOGLE_CLIENT_SECRET_FILE=%d/google-client-secret
+LoadCredential=google-client-id:$config/google-client-id
+LoadCredential=google-client-secret:$config/google-client-secret
+SYSTEMD_GOOGLE
+  )
+fi
 cat > "$scratch/tractor-arena-app.service" <<SYSTEMD
 [Unit]
 Description=Tractor Arena headless API
@@ -101,6 +111,7 @@ Environment=ARENA_SIGNING_KEY_FILE=%d/signing-key
 LoadCredential=database-url:$config/database-url
 LoadCredential=signing-key:$signing_key
 $redis_setup
+$google_setup
 ExecStart=$node_bin $root/current/app/dist/src/server.js
 Restart=on-failure
 RestartSec=2

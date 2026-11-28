@@ -19,7 +19,8 @@ if (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname =
 }
 const joinId = process.env.ARENA_JOIN_ID ?? randomUUID();
 const waitMs = base.hostname === "127.0.0.1" ? 25 : 1000;
-let token: string | undefined;
+let token = process.env.ARENA_AGENT_TOKEN_FILE ? readFileSync(process.env.ARENA_AGENT_TOKEN_FILE, "utf8").trim() : process.env.ARENA_AGENT_TOKEN;
+if (token !== undefined && !/^agent_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid registered agent token.");
 
 async function call<T>(path: string, data?: object, recoverConflict = false): Promise<T | null> {
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -45,7 +46,7 @@ async function call<T>(path: string, data?: object, recoverConflict = false): Pr
   throw new Error("The arena did not respond after retries.");
 }
 
-const room = (await call<{ roomId: string; seatToken: string }>("/v1/rooms/join", {
+const room = (await call<{ roomId: string; seatToken: string }>(token ? "/v1/rooms/registered-join" : "/v1/rooms/join", {
   invite: invitation, joinId, agentId, agentVersion: process.env.ARENA_AGENT_VERSION ?? "reference-v1",
 }))!;
 token = room.seatToken;

@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@redis/client": "6.4.0",
+    "google-auth-library": "11.3.4",
     "node-pg-migrate": "9.0.0",
     "pg": "8.23.1"
   },
