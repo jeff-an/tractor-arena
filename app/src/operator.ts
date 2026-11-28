@@ -22,10 +22,14 @@ try {
     const store = new ArenaStore(pool, signingKey());
     if ((operation === "invite" || operation === "invite-link") &&
         (id === undefined || id === "" || id === "quick" || id === "full" || id === "friends" || id === "friends-full")) {
+      const url = operation === "invite-link"
+        ? new URL("/lobby/", process.env.ARENA_PUBLIC_URL ?? "http://127.0.0.1:3000") : null;
       const invitation = await store.createInvite(id || "quick");
-      const url = new URL("/lobby/" + invitation.roomId, process.env.ARENA_PUBLIC_URL ?? "http://127.0.0.1:3000");
-      url.hash = new URLSearchParams({ invite: invitation.invite }).toString();
-      console.log(JSON.stringify(operation === "invite" ? invitation : { ...invitation, inviteUrl: url.href }));
+      if (url) {
+        url.pathname += invitation.roomId;
+        url.hash = new URLSearchParams({ invite: invitation.invite }).toString();
+      }
+      console.log(JSON.stringify(url ? { ...invitation, inviteUrl: url.href } : invitation));
     } else if (operation === "export" && id) {
       console.log(JSON.stringify(await store.exportMatch(id)));
     } else if (operation === "export-decisions" && id) {

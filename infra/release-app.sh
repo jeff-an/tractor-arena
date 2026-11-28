@@ -125,7 +125,6 @@ cat > "$scratch/Caddyfile" <<CADDY
         header Accept *text/html*
     }
     handle @browserHome {
-        rewrite * /leaderboard
         reverse_proxy $bridge:3000
     }
     @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /arena-assets/*

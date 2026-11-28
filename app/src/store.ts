@@ -322,8 +322,8 @@ export class ArenaStore {
   async liveLobbies() {
     const statuses = PLAYING_STATUSES.filter((status) => status.startsWith("ranked-"));
     const { rows } = await this.pool.query<Pick<Room, "id" | "status"> & { created_at: Date | null }>(`
-      SELECT id, status, created_at FROM arena.rooms WHERE status = ANY($1::text[])
-      ORDER BY created_at DESC NULLS LAST, id LIMIT 25
+      SELECT id, status, created_at FROM arena.rooms WHERE turn_deadline IS NOT NULL AND status = ANY($1::text[])
+      ORDER BY created_at DESC, id LIMIT 25
     `, [statuses]);
     return { rooms: rows.map((room) => ({
       roomId: room.id, mode: modeOf(room), watchToken: roomToken(this.key, "view", "ranked", room.id),

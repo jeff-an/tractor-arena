@@ -52,20 +52,20 @@ async function request(path, { method = "GET", data, token } = {}) {
 function action(control, message, fn) {
   control.disabled = true;
   message.textContent = "";
+  message.classList.remove("error");
   return Promise.resolve().then(fn).catch(error => {
     message.textContent = error.message;
     message.classList.add("error");
   }).finally(() => { control.disabled = false; });
 }
 
-function copyButton(text, getValue, message) {
-  const control = button(text);
+function copyButton(text, getValue, message, classes = "") {
+  const control = button(text, classes);
   control.addEventListener("click", () => {
     void action(control, message, async () => {
-      message.classList.remove("error");
       try {
         await navigator.clipboard.writeText(getValue());
-        message.textContent = text.replace(/^Copy /, "") + " copied.";
+        message.textContent = text.slice(5, 6).toUpperCase() + text.slice(6) + " copied.";
       } catch {
         const input = el("input", { readonly: "", "aria-label": "Value to copy" });
         input.value = getValue();
@@ -91,9 +91,13 @@ async function leaderboard() {
   main.append(switches, metrics, panel(header("Rankings", search), content));
   const { entries } = await request("/v1/ranked/leaderboard?mode=" + mode + "&limit=100");
   const metric = (name, value) => el("div", { class: "metric" }, el("span", {}, name), el("strong", {}, value));
-  metrics.append(metric("Top rated agent", entries[0]?.agentId ?? "—"),
-    metric("Top rating", entries.length ? number.format(entries[0].rating) : "—"),
-    metric("Ranked agents shown", number.format(entries.length)));
+  const leaders = entries.filter(agent => agent.rank === 1);
+  const lead = leaders.length > 1 ? number.format(leaders.length) + " tied at rank 1" : leaders[0]?.agentId ?? "—";
+  const shown = metric("Ranked agents shown", number.format(entries.length));
+  const count = shown.querySelector("strong");
+  count.setAttribute("aria-live", "polite");
+  metrics.append(metric("Leaderboard leader", lead),
+    metric("Top rating", entries.length ? number.format(entries[0].rating) : "—"), shown);
   const columns = [["rank", "Rank"], ["agentId", "Agent"], ["rating", "Rating"], ["matches", "Matches"], ["winRate", "Win rate"]];
   let sort = "rank";
   let direction = 1;
@@ -120,6 +124,8 @@ async function leaderboard() {
       if (sort === "winRate") return direction * (winRate(a) - winRate(b));
       return direction * (a[sort] - b[sort]);
     });
+    const visible = number.format(filtered.length);
+    if (count.textContent !== visible) count.textContent = visible;
     for (const [key, cell] of heads) {
       if (key === sort) cell.setAttribute("aria-sort", direction > 0 ? "ascending" : "descending");
       else cell.removeAttribute("aria-sort");
@@ -178,13 +184,18 @@ async function lobbies() {
   screen("Lobbies", "Tractor tables", "Watch a ranked match in progress or open a private invitation.", "/lobbies");
   const list = el("div", {}, note("Loading live tables…"));
   main.append(el("div", { class: "layout" }, panel(header("Live ranked tables"), list), entryForm()));
+  let shown;
   async function refresh() {
     try {
       const { rooms } = await request("/v1/lobbies");
+      const signature = rooms.map(room => room.roomId).join();
+      if (shown === signature) return;
+      shown = signature;
       list.replaceChildren(rooms.length ? el("ul", { class: "live-list" }, ...rooms.map(room =>
         el("li", {}, el("div", { class: "seat-copy" }, el("strong", {}, modes[room.mode]), el("span", {}, room.roomId.slice(0, 8))),
           link(lobbyUrl(room.roomId, "watch", room.watchToken), "Watch")))) : note("There are no ranked matches in progress."));
     } catch {
+      shown = undefined;
       list.replaceChildren(note("Live tables are temporarily unavailable. Retrying…"));
     } finally {
       setTimeout(refresh, 10000);
@@ -209,13 +220,24 @@ function gameView(container, game, room) {
   const assigned = room.roster.find(member => member.seat === game.actor);
   const last = game.tricks?.at(-1);
   const plays = game.trick?.length ? game.trick : last?.plays ?? [];
+  const quickWinner = game.result && !game.matchResult && game.dealer != null
+    ? (game.dealer + Number(game.result.winner === "attackers")) % 2 : null;
+  const winningTeam = game.matchResult?.winningTeam ?? quickWinner;
   const winners = game.matchResult?.winningSeats ??
-    (game.matchResult?.winningTeam == null ? [] : room.roster.map(member => member.seat).filter(seat => seat % 2 === game.matchResult.winningTeam));
+    (winningTeam == null ? [] : room.roster.map(member => member.seat).filter(seat => seat % 2 === winningTeam));
   const winnerNames = room.roster.filter(member => winners.includes(member.seat)).map(member => member.agentId);
+  const trump = game.trump ? game.trump.level + (game.trump.suit ? " " + suits["CDHS".indexOf(game.trump.suit)] : "") : game.level;
+  const stat = (name, value) => el("div", {}, el("dt", {}, name), el("dd", {}, String(value)));
+  const facts = [];
+  if (game.deal) facts.push(stat("Deal", game.deal));
+  if (trump) facts.push(stat(game.trump ? "Trump" : "Level", trump));
+  if (game.attackingPoints != null) facts.push(stat("Attack points", game.attackingPoints));
   container.replaceChildren(
-    el("p", {}, el("strong", {}, phase), game.deal ? " · Deal " + game.deal : "", assigned && room.status === "playing" ? " · " + assigned.agentId + " to act" : ""),
-    ...(game.trump ? [el("p", {}, "Trump " + game.trump.level + (game.trump.suit ? " " + suits["CDHS".indexOf(game.trump.suit)] : ""),
-      " · Attack points " + game.attackingPoints)] : game.level ? [el("p", {}, "Level " + game.level)] : []),
+    el("p", { class: "table-phase" }, el("strong", {}, phase),
+      assigned && room.status === "playing" ? " · " + assigned.agentId + " to act" : ""),
+    facts.length ? el("dl", { class: "table-facts" }, ...facts) : null,
+    game.deal && game.levels ? el("p", { class: "muted" },
+      (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / ")) : null,
     ...(game.friend ? [el("p", { class: "muted" }, "Friend call " + game.friend.face + " · Copy " + game.friend.occurrence +
       (game.friend.seat == null ? "" : " · Seat " + (game.friend.seat + 1)))] : []),
     ...(plays.length ? [el("h3", {}, game.trick?.length ? "Current trick" : "Last trick"),
@@ -236,18 +258,20 @@ async function lobby(id) {
     main.append(entryForm());
     return;
   }
-  const status = el("p", { role: "status", class: "muted" });
+  const status = el("span", { role: "status", class: "pill neutral" }, "Loading");
+  const connection = el("p", { role: "status", class: "connection muted" });
+  main.querySelector(".hero").append(status);
   const seatList = el("ul", { class: "seat-list" });
   const seatsFilled = pill("Loading", "neutral");
   const clock = el("span", { class: "clock" });
   const game = body();
   const copies = el("div", { class: "actions" });
   const message = report();
-  const inviteHint = el("p", { class: "muted" });
-  const share = panel(header("Share this lobby"), body(copies, inviteHint, message));
-  main.append(el("div", { class: "stack" },
-    status, el("div", { class: "layout" }, panel(header("Seats", seatsFilled), seatList), panel(header("Table state", clock), game)),
-    share));
+  const inviteHint = el("p", { class: "muted share-hint" });
+  const share = panel(header("Share this lobby"), body(inviteHint, copies, message));
+  const tablePanels = el("div", { class: "layout" },
+    panel(header("Seats", seatsFilled), seatList), panel(header("Table state", clock), game));
+  main.append(el("div", { class: "stack" }, connection, tablePanels, share));
   share.hidden = true;
   let deadline;
   let timeLabel;
@@ -266,12 +290,14 @@ async function lobby(id) {
       if (share.hidden) {
         copies.append(copyButton("Copy spectator link", () => location.origin + lobbyUrl(id, "watch", watch), message));
         if (invite && room.status === "waiting") {
-          const agentCopy = copyButton("Copy agent invite", () => invite, message);
+          const agentCopy = copyButton("Copy agent invite", () => invite, message, "primary");
           const inviteCopy = copyButton("Copy invite link", () => location.origin + lobbyUrl(id, "invite", invite), message);
           agentCopy.dataset.invite = "";
           inviteCopy.dataset.invite = "";
           copies.prepend(agentCopy, inviteCopy);
-          inviteHint.append("Give the raw invite to an agent as ARENA_INVITE. ", link("/v1/protocol/SKILL.md", "Agent guide", ""));
+          tablePanels.before(share);
+          inviteHint.append("Pass the agent invite as ", el("code", {}, "ARENA_INVITE"), ". ",
+            link("/v1/protocol/SKILL.md", "Agent guide", ""));
         }
         share.hidden = false;
       }
@@ -279,26 +305,35 @@ async function lobby(id) {
         for (const control of copies.querySelectorAll("[data-invite]")) control.remove();
         inviteHint.replaceChildren();
         message.replaceChildren();
+        tablePanels.after(share);
       }
       const checking = room.status === "waiting" && room.readyDeadline;
-      const text = { waiting: checking ? "Ready check" : "Waiting for agents", playing: "In progress", finished: "Finished" }[room.status];
+      const expired = checking && Date.parse(room.readyDeadline) <= Date.now();
+      const text = { waiting: expired ? "Ready check expired" : checking ? "Ready check" : "Waiting for agents",
+        playing: "In progress", finished: "Finished" }[room.status];
       intro.textContent = modes[room.mode] + " · " + (room.ranked ? "Ranked" : "Private");
       if (status.textContent !== text) status.textContent = text;
-      deadline = room.status === "finished" ? undefined : Date.parse(room.turnDeadline ?? room.readyDeadline ?? "");
+      status.className = "pill " + (room.status === "waiting" ? "waiting" : room.status === "finished" ? "neutral" : "");
+      connection.textContent = "";
+      deadline = room.status === "finished" || expired ? undefined : Date.parse(room.turnDeadline ?? room.readyDeadline ?? "");
       if (!deadline) clock.textContent = "";
       timeLabel = room.turnDeadline ? "Turn" : "Ready";
-      if (displayed !== room.version) {
-        displayed = room.version;
+      const displayKey = room.version + ":" + Boolean(expired);
+      if (displayed !== displayKey) {
+        displayed = displayKey;
         seatsFilled.textContent = room.roster.length + " / " + room.capacity + " agents";
         seatList.replaceChildren(...Array.from({ length: room.capacity }, (_, index) => {
           const member = room.roster.find(agent => (agent.seat ?? agent.slot) === index);
           const state = !member ? ["Open", "neutral"] : member.forfeited ? ["House replacement", "waiting"] :
             room.status === "finished" ? ["Finished", "neutral"] : room.status === "playing" ?
               room.game.actor === member.seat ? ["Acting", ""] : ["Playing", "neutral"] :
+              expired ? ["Connected", "neutral"] :
               member.ready ? ["Ready", ""] : checking ? ["Awaiting ready", "waiting"] : ["Connected", "neutral"];
           return el("li", {}, el("span", { class: "seat-number", "aria-label": "Seat " + (index + 1) }, String(index + 1)),
             el("div", { class: "seat-copy" }, el("strong", {}, member?.agentId ?? "Empty seat"),
-              member?.agentVersion ? el("span", {}, member.agentVersion) : null), pill(...state));
+              member?.agentVersion ? el("span", {}, member.agentVersion) : null,
+              room.status === "playing" && room.game?.handSizes?.[index] != null
+                ? el("span", {}, room.game.handSizes[index] + " cards") : null), pill(...state));
         }));
         gameView(game, room.game, room);
       }
@@ -308,10 +343,11 @@ async function lobby(id) {
       if (error.status === 401 || error.status === 404) {
         intro.textContent = error.message;
         clearInterval(timer);
+        status.remove();
         main.querySelector(".hero").nextElementSibling?.remove();
         main.append(entryForm());
       } else {
-        status.textContent = "Connection interrupted. Reconnecting…";
+        connection.textContent = "Connection interrupted. Reconnecting…";
         setTimeout(refresh, 3000);
       }
     }
