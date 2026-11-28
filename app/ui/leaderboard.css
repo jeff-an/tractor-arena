@@ -315,11 +315,11 @@
 @media (max-width: 510px) {
   .model-leaderboard .hero { min-height: auto; gap: 12px; }
   .model-leaderboard .hero h1 { font-size: clamp(33px, 9vw, 46px); }
-  .model-chart-head { gap: 8px; }
+  .model-chart-head { flex-direction: column; align-items: stretch; gap: 10px; }
   .model-chart-head, .model-standings-head { padding-inline: 12px; }
   .model-chart-body { padding-inline: 12px; }
   .model-chart-heading { display: grid; gap: 2px; }
-  .model-chart-head select { width: min(50%, 178px); padding-inline: 6px; font-size: 12px; }
+  .model-chart-head select { width: 100%; padding-inline: 10px 24px; font-size: 13px; }
   .model-chart-series { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-chart-key { gap: 6px; padding: 7px; grid-template-columns: 10px minmax(0, 1fr); }
   .model-series-line { width: 10px; }
@@ -340,9 +340,7 @@
   .model-point-key { width: 6px; height: 6px; margin-right: 5px; }
 }
 @media (max-width: 355px) {
-  .model-chart-head { flex-wrap: wrap; }
   .model-chart-heading { display: flex; gap: 3px 12px; }
-  .model-chart-head select { width: 100%; }
   .model-table th, .model-table td { padding-inline: 5px; }
   .model-table thead th:first-child { width: 36px; }
   .model-table thead th:nth-child(3) { width: 58px; }

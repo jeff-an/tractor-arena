@@ -180,10 +180,10 @@ function frontierChart(entries, measurements, colors, metric) {
   const efficiencyLeader = points[0];
   const region = element("div", { class: "frontier-chart-body" },
     element("div", { class: "frontier-callouts" },
-      element("p", {}, element("span", {}, "Highest Elo"), element("strong", {}, leader.name),
+      element("p", {}, element("span", {}, "Highest Elo"), element("strong", {}, modelLabel(leader)),
         element("small", {}, ratingNumber.format(leader.rating) + " Elo")),
       element("p", {}, element("span", {}, isCost ? "Lowest cost" : "Fastest average turn"),
-        element("strong", {}, efficiencyLeader.name), element("small", {}, unit(efficiencyLeader.x) + (isCost ? " per round" : " per turn")))),
+        element("strong", {}, modelLabel(efficiencyLeader)), element("small", {}, unit(efficiencyLeader.x) + (isCost ? " per round" : " per turn")))),
     element("div", { class: "frontier-chart-grid" }, plot,
       element("div", { class: "frontier-legend" },
         element("div", { class: "frontier-legend-head" }, element("span", {}, "Models"), element("span", {}, isCost ? "Median cost / round" : "Avg. time / turn")),
