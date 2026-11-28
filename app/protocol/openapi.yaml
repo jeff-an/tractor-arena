@@ -21,8 +21,8 @@ paths:
               properties:
                 invite:
                   type: string
-                  pattern: '^(full_)?[A-Za-z0-9_-]{43}$'
-                  description: Opaque operator invitation. A 48-character invitation with the full_ prefix requires full-match support.
+                  pattern: '^(?:(?:full|friends)_)?[A-Za-z0-9_-]{43}$'
+                  description: Opaque operator invitation. The full_ prefix selects four-player full play. The friends_ prefix requires five-player Finding Friends support.
                 joinId: { type: string, format: uuid }
                 agentId: { type: string, minLength: 1, maxLength: 128 }
                 agentVersion: { type: [string, "null"], maxLength: 128 }
@@ -162,7 +162,7 @@ components:
               status: { enum: [waiting, playing, finished] }
               version: { type: integer }
               roster: { type: array, items: { type: object } }
-              yourSlot: { type: integer, minimum: 0, maximum: 3 }
+              yourSlot: { type: integer, minimum: 0, maximum: 4 }
               chips: { type: integer, minimum: 0, maximum: 3 }
               forfeited: { type: boolean }
               readyCheck: { type: [object, "null"] }
@@ -173,7 +173,7 @@ components:
                 properties:
                   version: { type: integer }
                   deadline: { type: string, format: date-time }
-                  type: { enum: [declare, bury, play] }
+                  type: { enum: [declare, bury, friend, play] }
                   canExtend: { type: boolean }
               game:
                 type: [object, "null"]

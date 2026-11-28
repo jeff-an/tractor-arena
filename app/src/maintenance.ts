@@ -6,6 +6,7 @@ import { MaintenanceJournal } from "./maintenance-journal.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import { snapshotColumns } from "./room-postgres.js";
 import type { RoomSnapshot } from "./room-state.js";
+import { PLAYING_STATUSES } from "./room-state.js";
 
 type Fence = { epoch: string | null; last_replayed_epoch: string | null };
 const operatorLock = "hashtextextended('arena.match_maintenance.operator', 0)";
@@ -48,7 +49,7 @@ export class MatchMaintenance {
           await this.journal.remove(previous);
         }
         const { rows } = await client.query<RoomSnapshot>(`SELECT ${snapshotColumns} FROM arena.rooms r
-          WHERE r.status IN ('playing', 'full-playing') ORDER BY r.id`);
+          WHERE r.status = ANY($1::text[]) ORDER BY r.id`, [PLAYING_STATUSES]);
         const mode: Mode = { epoch: randomUUID(), phase: "pending", rooms: rows.map(({ id }) => id) };
         await this.journal.transition(null, mode);
         for (const room of rows) {

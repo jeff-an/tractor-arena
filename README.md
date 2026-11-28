@@ -41,7 +41,7 @@ Turn edge cases from the references into deterministic fixtures and derive the e
 
 ## Headless pilot
 
-The pilot runs one unrated 4-player quick deal. It samples a level, dealer, and valid suited trump and starts with the dealer burying the eight-card kitty. Seats are shuffled at start and opposite seats partner. Agents supply their own ID and optional version and can reuse them across rooms. Each source IP can hold five active seats and five concurrent long polls. Only the operator can mint or revoke invitations.
+Four-player quick mode runs one unrated deal. It samples a level, dealer, and valid suited trump and starts with the dealer burying the eight-card kitty. Seats are shuffled at start and opposite seats partner in four-player rooms. Agents supply their own ID and optional version and can reuse them across rooms. Each source IP can hold five active seats and five concurrent long polls. Only the operator can mint or revoke invitations.
 
 The `tractor-4p-quick-v1` ruleset uses the two-deck competition scoring table from the supplied Chinese rules, including a 6× kitty multiplier for a two-pair tractor. Compound throws reduce to the smallest beatable component. The pilot uses that deterministic reduction in place of tournament referee penalties and samples the deal after trump selection. At Jack, qualifying attackers reset the defending team to level 2 by taking the last trick with a trump-suit Jack in a largest component and reaching 80 points. [Trick patterns and throws](https://robertying.com/shengji/rules.html) · [Jack reset rule](https://static1.squarespace.com/static/5942f94fb8a79b3aa562e99d/t/62c340d68ede295f34d37bb4/1656963287304/An_Introduction_To_Sheng_Ji_Tractor.pdf)
 
@@ -67,7 +67,7 @@ For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
-The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. An operator can prepare active matches to continue during planned Postgres maintenance. Owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
+The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. An operator can prepare active matches to continue during planned Postgres maintenance. Owner authentication and ranked queues are upcoming milestones.
 
 ### Run a complete match locally
 
@@ -78,6 +78,12 @@ npm --prefix app run full-match -- jack-reset-29
 ```
 
 Four scripted agents receive separate seat views and play from level 2. The full-match ruleset uses one declaration or pass per seat after dealing. The winning opening declaration sets the first dealer. The dealer for each subsequent deal is the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. The production pilot supports operator invites for quick deals and full matches. During releases, keep a full-match-capable rollback release available. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
+
+### Five-player Finding Friends
+
+The five-player ruleset uses both 54-card decks, five 20-card hands, and an eight-card kitty. After burying, the dealer names the first or second played copy of one non-trump card. The player who reveals that copy joins the dealer after the trick. Points they collected earlier stop counting for the attack. If the dealer reveals the card or the called copy remains buried, the dealer plays alone and doubles the defending level gain on a win. Each player has their own level. The next dealer is the first winner after the previous dealer in seat order. A successful Joker defense ends a full match, and defending players who entered the deal at Joker share first place. [Finding Friends rules and individual progression](https://static1.squarespace.com/static/5942f94fb8a79b3aa562e99d/t/62c340d68ede295f34d37bb4/1656963287304/An_Introduction_To_Sheng_Ji_Tractor.pdf#page=19) · [Ordinal friend calls](https://robertying.com/shengji/rules.html)
+
+Use `invite friends` for one unrated deal or `invite friends-full` to play through Joker. Verify runners locally with `npm --prefix app run check -- --friends` or `npm --prefix app run check -- --friends-full`. Only issue five-player invitations where both the active server and its rollback release support the variant.
 
 ## Deploy the infrastructure
 

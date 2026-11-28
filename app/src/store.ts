@@ -1,7 +1,8 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { deal, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
+import { deal, publicView, randomSource, seatView, shuffled } from "./game.js";
+import { friendsPublicView, friendsSeatView, newFriendsMatch } from "./finding-friends.js";
 import { matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
 import { roomDates } from "./redis-cache.js";
 import type { RoomCache } from "./redis-cache.js";
@@ -9,14 +10,22 @@ import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-
 import { event, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, hashToken, isFull, isFullState, planAction, planTimeout, requireMember, requireRoom,
-  roomStatus, TURN_MS, turnReceipt,
+  activeTurn, after, ArenaError, hashToken, isFriendsState, isFullState, modeOf, planAction, planTimeout, PLAYING_STATUSES,
+  requireMember, requireRoom, roomStatus, statusFor, tableSeats, TURN_MS, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
-import type { Action, Member, Receipt, Room, RoomSnapshot } from "./room-state.js";
+import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
 
 const READY_MS = 60_000;
 const INVITE_DAYS = 7;
 const IP_SEAT_LIMIT = 5;
+type Capability = "" | "full" | "friends";
+const capability = (mode: RoomMode): Capability => mode.startsWith("friends") ? "friends" : mode === "full" ? "full" : "";
+
+function gameSeatView(game: NonNullable<Room["game"]>, seat: NonNullable<Member["game_seat"]>) {
+  if (isFriendsState(game)) return friendsSeatView(game, seat);
+  if (seat === 4) throw new Error("Unexpected fifth seat in a four-player room.");
+  return isFullState(game) ? matchSeatView(game, seat) : seatView(game, seat);
+}
 
 async function roomForUpdate(client: pg.PoolClient, id: string): Promise<Room> {
   const result = await client.query<Room>("SELECT * FROM arena.rooms WHERE id = $1 FOR UPDATE", [id]);
@@ -71,18 +80,18 @@ export class ArenaStore {
     await this.pool.query("SELECT 1 FROM arena.rooms LIMIT 1");
   }
 
-  private token(purpose: "view" | "seat", full: boolean, ...values: string[]): string {
-    if (full) return "full_" + createHmac("sha256", this.key)
-      .update(JSON.stringify(["full-" + purpose, ...values])).digest("base64url");
-    return createHmac("sha256", this.key).update(JSON.stringify([purpose, ...values])).digest("base64url");
+  private token(purpose: "view" | "seat", kind: Capability, ...values: string[]): string {
+    const hash = createHmac("sha256", this.key).update(JSON.stringify([kind ? kind + "-" + purpose : purpose, ...values]));
+    return (kind ? kind + "_" : "") + hash.digest("base64url");
   }
 
-  async createInvite(mode: "quick" | "full" = "quick") {
+  async createInvite(mode: RoomMode = "quick") {
     const id = randomUUID();
-    const invite = (mode === "full" ? "full_" : "") + randomBytes(32).toString("base64url");
+    const kind = capability(mode);
+    const invite = (kind ? kind + "_" : "") + randomBytes(32).toString("base64url");
     const expiresAt = after(new Date(), INVITE_DAYS * 86_400_000);
     await this.pool.query("INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status) VALUES ($1, $2, $3, $4)",
-      [id, hashToken(invite), expiresAt, mode === "full" ? "full-waiting" : "waiting"]);
+      [id, hashToken(invite), expiresAt, statusFor(mode, "waiting")]);
     return { roomId: id, invite, expiresAt };
   }
 
@@ -90,8 +99,8 @@ export class ArenaStore {
     const result = await this.pool.query(`
       UPDATE arena.rooms SET invite_expires_at = clock_timestamp(), status = 'closed',
         ready_id = NULL, ready_deadline = NULL, version = version + 1
-      WHERE id = $1 AND status IN ('waiting', 'full-waiting')
-    `, [id]);
+      WHERE id = $1 AND status = ANY($2::text[])
+    `, [id, WAITING_STATUSES]);
     return result.rowCount === 1;
   }
 
@@ -103,35 +112,37 @@ export class ArenaStore {
         "SELECT * FROM arena.rooms WHERE invite_hash = $1 FOR UPDATE", [hashToken(input.invite)]);
       const room = rooms.rows[0];
       requireRoom(room);
-      const full = isFull(room);
+      const mode = modeOf(room);
+      const kind = capability(mode);
+      const table = tableSeats(mode);
       const seats = await members(client, room.id);
       const joinHash = hashToken(input.joinId);
-      const seatToken = this.token("seat", full, room.id, input.joinId);
+      const seatToken = this.token("seat", kind, room.id, input.joinId);
       const prior = seats.find((seat) => seat.join_id_hash === joinHash);
       if (prior) {
         if (input.agentId !== prior.agent_id || input.agentVersion !== prior.agent_version) {
           throw new ArenaError(409, "The join ID is already in use.");
         }
-        return { roomId: room.id, seatToken, watchToken: this.token("view", full, room.id) };
+        return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
       }
       const now = await clock(client);
       if (room.invite_expires_at <= now) throw new ArenaError(404, "Room unavailable.");
-      if (roomStatus(room) !== "waiting" || seats.length === 4) throw new ArenaError(409, "The room has no open seat.");
+      if (roomStatus(room) !== "waiting" || seats.length === table.length) throw new ArenaError(409, "The room has no open seat.");
       const active = await client.query<{ count: number }>(`
         SELECT count(*)::int FROM arena.seats s JOIN arena.rooms r ON r.id = s.room_id
-        WHERE s.origin_ip = $1::inet AND (r.status IN ('playing', 'full-playing')
-          OR (r.status IN ('waiting', 'full-waiting') AND r.invite_expires_at > $2))
-      `, [ip, now]);
+        WHERE s.origin_ip = $1::inet AND (r.status = ANY($3::text[])
+          OR (r.status = ANY($4::text[]) AND r.invite_expires_at > $2))
+      `, [ip, now, PLAYING_STATUSES, WAITING_STATUSES]);
       if (active.rows[0].count >= IP_SEAT_LIMIT) throw new ArenaError(429, "This IP has five active seats.");
-      const slot = SEATS.find((n) => !seats.some((s) => s.slot === n))!;
+      const slot = table.find((n) => !seats.some((s) => s.slot === n))!;
       await client.query(`
         INSERT INTO arena.seats
           (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips)
         VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8)
-      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, full ? 3 : 1]);
-      if (seats.length === 3) await openCheck(client, room.id, now);
+      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, mode.endsWith("full") ? 3 : 1]);
+      if (seats.length + 1 === table.length) await openCheck(client, room.id, now);
       else await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [room.id]);
-      return { roomId: room.id, seatToken, watchToken: this.token("view", full, room.id) };
+      return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
     });
   }
 
@@ -154,7 +165,10 @@ export class ArenaStore {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       requireMember(seats, token);
-      if (roomStatus(room) !== "waiting" || seats.length !== 4) throw new ArenaError(409, "Four seats must be filled.");
+      const count = tableSeats(modeOf(room)).length;
+      if (roomStatus(room) !== "waiting" || seats.length !== count) {
+        throw new ArenaError(409, count === 4 ? "Four seats must be filled." : "Five seats must be filled.");
+      }
       const now = await clock(client);
       if (room.invite_expires_at <= now) throw new ArenaError(409, "The lobby has expired.");
       if (!room.ready_deadline || room.ready_deadline <= now) await openCheck(client, id, now);
@@ -175,11 +189,14 @@ export class ArenaStore {
       }
       if (seat.ready_id === checkId) return;
       await client.query("UPDATE arena.seats SET ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
-      if (seats.length !== 4 || !seats.every((s) => s.slot === seat.slot || s.ready_id === checkId)) {
+      const mode = modeOf(room);
+      const table = tableSeats(mode);
+      if (seats.length !== table.length || !seats.every((s) => s.slot === seat.slot || s.ready_id === checkId)) {
         await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [id]);
         return;
       }
-      const game = isFull(room) ? newFullMatch() : deal();
+      const game = mode === "quick" ? deal() : mode === "full" ? newFullMatch() : newFriendsMatch(mode === "friends-full");
+      const status = statusFor(mode, "playing");
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
       for (const [index, member] of assignment.entries()) {
         await client.query("UPDATE arena.seats SET game_seat = $3 WHERE room_id = $1 AND slot = $2",
@@ -189,17 +206,18 @@ export class ArenaStore {
       await client.query(`
         UPDATE arena.rooms SET status = $5, game = $2, version = $3, turn_deadline = $4,
           ready_id = NULL, ready_deadline = NULL WHERE id = $1
-      `, [id, game, version, after(now, TURN_MS), isFull(room) ? "full-playing" : "playing"]);
+      `, [id, game, version, after(now, TURN_MS), status]);
       await event(client, id, version, "started", {
         state: game,
         deadline: after(now, TURN_MS),
         seats: assignment.map((member, seat) => ({
-          seat, agentId: member.agent_id, agentVersion: member.agent_version, team: seat % 2,
+          seat, agentId: member.agent_id, agentVersion: member.agent_version,
+          ...(table.length === 4 ? { team: seat % 2 } : {}),
         })),
       });
-      return { ...room, game, version, status: isFull(room) ? "full-playing" : "playing", ready_id: null,
+      return { ...room, game, version, status, ready_id: null,
         ready_deadline: null, turn_deadline: after(now, TURN_MS),
-        seats: assignment.map((member, index) => ({ ...member, game_seat: SEATS[index],
+        seats: assignment.map((member, index) => ({ ...member, game_seat: table[index],
           ready_id: member.slot === seat.slot ? checkId : member.ready_id })).sort((a, b) => a.slot - b.slot) };
     });
     if (started) await this.cache?.save(started);
@@ -246,22 +264,24 @@ export class ArenaStore {
         ? { version: room.version, deadline: room.turn_deadline, type: active.phase, canExtend: !room.extended && member.chips > 0 }
         : null,
       game: room.game && member.game_seat !== null
-        ? (isFullState(room.game) ? matchSeatView(room.game, member.game_seat) : seatView(room.game, member.game_seat))
+        ? gameSeatView(room.game, member.game_seat)
         : null,
     };
   }
 
   async watch(id: string, token: string) {
-    const full = token.length === 48 && token.startsWith("full_");
-    const expected = Buffer.from(this.token("view", full, id));
+    const kind = token.length === 51 && token.startsWith("friends_") ? "friends"
+      : token.length === 48 && token.startsWith("full_") ? "full" : "";
+    const expected = Buffer.from(this.token("view", kind, id));
     const given = Buffer.from(token);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new ArenaError(404, "Room unavailable.");
     }
     const room = await this.snapshot(id);
-    if (isFull(room) !== full) throw new ArenaError(404, "Room unavailable.");
+    if (capability(modeOf(room)) !== kind) throw new ArenaError(404, "Room unavailable.");
+    const game = room.game;
     return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
-      game: room.game ? (isFullState(room.game) ? matchPublicView(room.game) : publicView(room.game)) : null };
+      game: !game ? null : isFriendsState(game) ? friendsPublicView(game) : isFullState(game) ? matchPublicView(game) : publicView(game) };
   }
 
   async action(id: string, token: string, action: Action): Promise<Receipt> {
@@ -296,10 +316,10 @@ export class ArenaStore {
     if (mode) return this.journal!.handleDeadline(mode);
     const updated = await transaction(this.pool, async (client) => {
       const found = await client.query<Room>(`
-        SELECT * FROM arena.rooms WHERE status IN ('playing', 'full-playing') AND turn_deadline <= clock_timestamp()
+        SELECT * FROM arena.rooms WHERE status = ANY($1::text[]) AND turn_deadline <= clock_timestamp()
           AND (SELECT epoch IS NULL FROM arena.match_maintenance)
         ORDER BY turn_deadline LIMIT 1 FOR UPDATE SKIP LOCKED
-      `);
+      `, [PLAYING_STATUSES]);
       const room = found.rows[0];
       if (!room?.game) return undefined;
       const seats = await members(client, room.id);

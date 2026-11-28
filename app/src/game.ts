@@ -3,12 +3,13 @@ import { createHash, randomBytes } from "node:crypto";
 export const RULESET = "tractor-4p-quick-v1";
 export const FULL_RULESET = "tractor-4p-full-v1";
 export const RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"] as const;
-const LEVELS = [...RANKS, "Joker"] as const;
+export const LEVELS = [...RANKS, "Joker"] as const;
 export const SUITS = ["C", "D", "H", "S"] as const;
 export type Rank = typeof RANKS[number];
 export type Level = typeof LEVELS[number];
 export type Suit = typeof SUITS[number];
 export type Seat = 0 | 1 | 2 | 3;
+export type TableSeat = Seat | 4;
 export const SEATS = [0, 1, 2, 3] as const;
 export type Trump = { level: Rank; suit: Suit } | { level: "Joker"; suit: null };
 type EffectiveSuit = Suit | "trump";
@@ -16,8 +17,9 @@ type Card = number;
 type Pair = { cards: Card[]; strength: number };
 type Component = { cards: Card[]; pairs: number; strength: number };
 
-export type Play = { seat: Seat; cards: Card[] };
-export type Trick = { plays: Play[]; winner: Seat; points: number };
+export type Play<S extends TableSeat = Seat> = { seat: S; cards: Card[] };
+export type Trick<S extends TableSeat = Seat> = { plays: Play<S>[]; winner: S; points: number };
+type TrickTable<S extends TableSeat> = { actor: S; hands: Card[][]; trump: Trump; trick: Play<S>[] };
 export type Result = {
   winner: "defenders" | "attackers";
   attackingPoints: number;
@@ -241,7 +243,7 @@ function hasStrongerPart(cards: Card[], part: Component, trump: Trump): boolean 
     selectedPairs(pairs, mask).at(-1)!.strength > part.strength);
 }
 
-function resolveLead(game: Game, cards: Card[]): Card[] {
+function resolveLead<S extends TableSeat>(game: TrickTable<S>, cards: Card[]): Card[] {
   const suit = effectiveSuit(cards[0], game.trump);
   if (!cards.every((card) => effectiveSuit(card, game.trump) === suit)) {
     throw new InvalidMove("A lead must belong to one effective suit.");
@@ -255,7 +257,7 @@ function resolveLead(game: Game, cards: Card[]): Card[] {
   return beatable.at(-1)?.cards ?? cards;
 }
 
-function validateFollow(game: Game, cards: Card[], opening: Play): void {
+function validateFollow<S extends TableSeat>(game: TrickTable<S>, cards: Card[], opening: Play<S>): void {
   const suit = effectiveSuit(opening.cards[0], game.trump);
   const available = game.hands[game.actor].filter((card) => effectiveSuit(card, game.trump) === suit);
   const selected = cards.filter((card) => effectiveSuit(card, game.trump) === suit);
@@ -271,7 +273,7 @@ function validateFollow(game: Game, cards: Card[], opening: Play): void {
   }
 }
 
-export function trickWinner(plays: Play[], trump: Trump): Seat {
+export function trickWinner<S extends TableSeat>(plays: Play<S>[], trump: Trump): S {
   const opening = plays[0];
   const ledSuit = effectiveSuit(opening.cards[0], trump);
   const shape = components(opening.cards, trump);
@@ -305,62 +307,85 @@ export function cardPoints(card: Card): number {
 
 const sumPoints = (cards: readonly Card[]) => cards.reduce((sum, card) => sum + cardPoints(card), 0);
 
-export function scoreDeal(game: Game, last: Trick): Result {
-  const defenders = partnerTeam(game.dealer);
-  const attackers = 1 - defenders;
-  const attackingLast = partnerTeam(last.winner) === attackers;
-  const finalShape = components(last.plays.find((play) => play.seat === last.winner)!.cards, game.trump);
+export function scoreTricks<S extends TableSeat>(trump: Trump, kitty: Card[], previousPoints: number, last: Trick<S>,
+  attackingLast: boolean): Omit<Result, "finalLevels"> {
+  const finalShape = components(last.plays.find((play) => play.seat === last.winner)!.cards, trump);
   const longest = finalShape[0].cards.length;
   const multiplier = longest === 1 ? (finalShape.length === 1 ? 2 : 3) : longest + 2;
-  const kittyPoints = attackingLast ? multiplier * sumPoints(game.kitty) : 0;
-  const attackingPoints = game.attackingPoints + kittyPoints;
+  const kittyPoints = attackingLast ? multiplier * sumPoints(kitty) : 0;
+  const attackingPoints = previousPoints + kittyPoints;
   const winner = attackingPoints >= 80 ? "attackers" : "defenders";
   const levelsGained = winner === "attackers" ? Math.floor((attackingPoints - 80) / 40)
     : attackingPoints === 0 ? 3 : attackingPoints < 40 ? 2 : 1;
-  const jack = game.trump.level === "J" ? SUITS.indexOf(game.trump.suit) * 13 + RANKS.indexOf("J") : -1;
-  const jackReset = game.trump.level === "J" && attackingLast && winner === "attackers" &&
+  const jack = trump.level === "J" ? SUITS.indexOf(trump.suit) * 13 + RANKS.indexOf("J") : -1;
+  const jackReset = trump.level === "J" && attackingLast && winner === "attackers" &&
     finalShape.some((part) => part.cards.length === longest && part.cards.some((card) => face(card) === jack));
-  const finalLevels: [Level, Level] = [...game.levels];
-  const advanced = winner === "attackers" ? attackers : defenders;
-  const start = LEVELS.indexOf(finalLevels[advanced]);
-  const fullMatch = game.ruleset === FULL_RULESET;
+  return { winner, attackingPoints, kittyPoints, levelsGained, jackReset };
+}
+
+export function advanceLevel(level: Level, gain: number, winner: Result["winner"], fullMatch: boolean): Level {
+  const start = LEVELS.indexOf(level);
   const mandatory = [LEVELS.indexOf("J"), LEVELS.indexOf("A")].find((index) =>
     start < index || (fullMatch && start === index && winner === "attackers"));
   const ceiling = fullMatch ? LEVELS.length - 1 : RANKS.length - 1;
-  finalLevels[advanced] = LEVELS[Math.min(start + levelsGained, mandatory ?? ceiling)];
-  if (jackReset) finalLevels[defenders] = "2";
-  return { winner, attackingPoints, kittyPoints, levelsGained, jackReset, finalLevels };
+  return LEVELS[Math.min(start + gain, mandatory ?? ceiling)];
+}
+
+export function scoreDeal(game: Game, last: Trick): Result {
+  const defenders = partnerTeam(game.dealer);
+  const attackers = 1 - defenders;
+  const score = scoreTricks(game.trump, game.kitty, game.attackingPoints, last, partnerTeam(last.winner) === attackers);
+  const finalLevels: [Level, Level] = [...game.levels];
+  const advanced = score.winner === "attackers" ? attackers : defenders;
+  finalLevels[advanced] = advanceLevel(finalLevels[advanced], score.levelsGained, score.winner, game.ruleset === FULL_RULESET);
+  if (score.jackReset) finalLevels[defenders] = "2";
+  return { ...score, finalLevels };
+}
+
+export function sortedSelection(hand: Card[], selection: Card[]): Card[] {
+  if (!selection.length || new Set(selection).size !== selection.length || !selection.every((card) => hand.includes(card))) {
+    throw new InvalidMove("Select distinct cards from your hand.");
+  }
+  return [...selection].sort((a, b) => a - b);
+}
+
+// The caller owns a copy of the table. The shared trick rules depend on the seat order, not team membership.
+export function playTrick<S extends TableSeat>(table: TrickTable<S>, seats: readonly S[], cards: Card[]): {
+  played: Card[]; completed?: Trick<S>;
+} {
+  const actor = table.actor;
+  const opening = table.trick[0];
+  if (opening) validateFollow(table, cards, opening);
+  const played = opening ? cards : resolveLead(table, cards);
+  table.hands[actor] = table.hands[actor].filter((card) => !played.includes(card));
+  table.trick.push({ seat: actor, cards: played });
+  if (table.trick.length !== seats.length) {
+    table.actor = seats[(actor + 1) % seats.length];
+    return { played };
+  }
+  const winner = trickWinner(table.trick, table.trump);
+  const completed = { plays: table.trick, winner, points: sumPoints(table.trick.flatMap((play) => play.cards)) };
+  table.actor = winner;
+  table.trick = [];
+  return { played, completed };
 }
 
 export function playCards(current: Game, seat: Seat, selection: Card[]): { game: Game; played: Card[] } {
   if (current.phase === "finished" || current.actor !== seat) throw new InvalidMove("This seat has no pending turn.");
-  if (!selection.length || new Set(selection).size !== selection.length ||
-      !selection.every((card) => current.hands[seat].includes(card))) {
-    throw new InvalidMove("Select distinct cards from your hand.");
-  }
+  const cards = sortedSelection(current.hands[seat], selection);
   const game = structuredClone(current);
-  let played = [...selection].sort((a, b) => a - b);
   if (game.phase === "bury") {
-    if (played.length !== 8) throw new InvalidMove("Bury exactly eight cards.");
-    game.kitty = played;
+    if (cards.length !== 8) throw new InvalidMove("Bury exactly eight cards.");
+    game.kitty = cards;
+    game.hands[seat] = game.hands[seat].filter((card) => !cards.includes(card));
     game.phase = "play";
-  } else {
-    const opening = game.trick[0];
-    if (opening) validateFollow(game, played, opening);
-    else played = resolveLead(game, played);
-    game.trick.push({ seat, cards: played });
-    game.actor = SEATS[(seat + 1) % 4];
+    return { game, played: cards };
   }
-
-  game.hands[seat] = game.hands[seat].filter((card) => !played.includes(card));
-  if (game.trick.length === 4) {
-    const winner = trickWinner(game.trick, game.trump);
-    const points = sumPoints(game.trick.flatMap((play) => play.cards));
-    const completed = { plays: game.trick, winner, points };
+  const { played, completed } = playTrick(game, SEATS, cards);
+  if (completed) {
+    const { winner, points } = completed;
     if (partnerTeam(winner) !== partnerTeam(game.dealer)) game.attackingPoints += points;
     game.tricks.push(completed);
-    game.trick = [];
-    game.actor = winner;
     if (!game.hands[winner].length) {
       game.result = scoreDeal(game, completed);
       game.phase = "finished";
@@ -369,7 +394,7 @@ export function playCards(current: Game, seat: Seat, selection: Card[]): { game:
   return { game, played };
 }
 
-export function houseMove(game: Pick<Game, "actor" | "hands" | "phase" | "trick" | "trump">): Card[] {
+export function houseMove<S extends TableSeat>(game: TrickTable<S> & { phase: Game["phase"] }): Card[] {
   const hand = [...game.hands[game.actor]].sort((a, b) =>
     cardPoints(a) - cardPoints(b) || strength(a, game.trump) - strength(b, game.trump) || a - b);
   if (game.phase === "bury") return hand.slice(0, 8);

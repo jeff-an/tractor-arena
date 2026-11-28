@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { houseMove, SEATS } from "./game.js";
 import { chooseMatchAction } from "./full-match.js";
-import type { MatchAction } from "./full-match.js";
+import { chooseFriendsAction, isFriendsView } from "./finding-friends.js";
+import type { FriendsAction } from "./finding-friends.js";
 import type { ArenaStore } from "./store.js";
 
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
@@ -68,7 +69,8 @@ for (;;) {
   }
   if (view.turn && view.game) {
     const game = view.game;
-    const action: MatchAction = "matchResult" in game ? chooseMatchAction(game) : {
+    const action: FriendsAction = isFriendsView(game) ? chooseFriendsAction(game)
+      : "matchResult" in game ? chooseMatchAction(game) : {
       type: "play",
       cards: houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
         hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }),

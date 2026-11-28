@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { applyFriendsAction, chooseFriendsAction, FRIENDS_FULL, FRIENDS_QUICK, FRIENDS_SEATS, friendsSeatView } from "./finding-friends.js";
+import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView } from "./full-match.js";
-import type { FullMatch, MatchAction } from "./full-match.js";
-import { houseMove, InvalidMove, playCards } from "./game.js";
-import type { Game, Seat } from "./game.js";
+import type { FullMatch } from "./full-match.js";
+import { FULL_RULESET, houseMove, InvalidMove, playCards, SEATS } from "./game.js";
+import type { Game, TableSeat } from "./game.js";
 
 export const TURN_MS = 60_000;
 const CHIP_MS = 30_000;
@@ -12,11 +14,14 @@ export class ArenaError extends Error {
 }
 
 type Status = "waiting" | "playing" | "finished";
-type RoomState = Game | FullMatch;
+const roomPrefixes = { quick: "", full: "full-", friends: "friends-", "friends-full": "friends-full-" } as const;
+export type RoomMode = keyof typeof roomPrefixes;
+type VariantStatus = `${typeof roomPrefixes[RoomMode]}${Status}`;
+type RoomState = Game | FullMatch | FriendsMatch;
 export type Room = {
   id: string;
   invite_expires_at: Date;
-  status: Status | `full-${Status}` | "closed";
+  status: VariantStatus | "closed";
   version: number;
   ready_id: string | null;
   ready_deadline: Date | null;
@@ -26,19 +31,19 @@ export type Room = {
 };
 
 export type Member = {
-  slot: Seat;
+  slot: TableSeat;
   agent_id: string;
   agent_version: string | null;
   token_hash: string;
   join_id_hash: string;
   ready_id: string | null;
-  game_seat: Seat | null;
+  game_seat: TableSeat | null;
   chips: number;
   forfeited: boolean;
 };
 
 export type RoomSnapshot = Room & { seats: Member[] };
-export type Action = { submissionId: string; turnVersion: number } & (MatchAction | { type: "extend" });
+export type Action = { submissionId: string; turnVersion: number } & (FriendsAction | { type: "extend" });
 export type Receipt = { version: number; played?: number[] };
 export type EventKind = "started" | "played" | "extended" | "timeout";
 
@@ -51,10 +56,19 @@ export type TurnUpdate = {
 
 export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
 export const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
-export const isFull = (room: Room) => room.status.startsWith("full-");
-export const roomStatus = (room: Room) => room.status.replace(/^full-/, "") as Status | "closed";
-export const isFullState = (game: RoomState): game is FullMatch => "active" in game;
-export const activeTurn = (game: RoomState) => isFullState(game) ? game.active : game;
+export const statusFor = (mode: RoomMode, status: Status): VariantStatus => `${roomPrefixes[mode]}${status}`;
+export const WAITING_STATUSES = (Object.keys(roomPrefixes) as RoomMode[]).map((mode) => statusFor(mode, "waiting"));
+export const PLAYING_STATUSES = (Object.keys(roomPrefixes) as RoomMode[]).map((mode) => statusFor(mode, "playing"));
+export const modeOf = (room: Room): RoomMode => {
+  if (room.status.startsWith("friends-full-")) return "friends-full";
+  if (room.status.startsWith("friends-")) return "friends";
+  return room.status.startsWith("full-") ? "full" : "quick";
+};
+export const tableSeats = (mode: RoomMode) => mode.startsWith("friends") ? FRIENDS_SEATS : SEATS;
+export const roomStatus = (room: Room) => room.status.slice(roomPrefixes[modeOf(room)].length) as Status | "closed";
+export const isFriendsState = (game: RoomState): game is FriendsMatch => game.ruleset === FRIENDS_FULL || game.ruleset === FRIENDS_QUICK;
+export const isFullState = (game: RoomState): game is FullMatch => "active" in game && game.ruleset === FULL_RULESET;
+export const activeTurn = (game: RoomState) => "active" in game ? game.active : game;
 
 export function requireRoom<T extends Room>(room: T | undefined): asserts room is T {
   if (!room || room.status === "closed") throw new ArenaError(404, "Room unavailable.");
@@ -67,21 +81,26 @@ export function requireMember(seats: Member[], token: string): Member {
   return member;
 }
 
-function play(room: RoomSnapshot, now: Date, action: MatchAction, kind: "played" | "timeout"): TurnUpdate {
+function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "played" | "timeout"): TurnUpdate {
   const current = room.game!;
   const actor = activeTurn(current).actor;
   let game: RoomState;
   let played: number[] | undefined;
-  if (isFullState(current)) {
-    const result = applyMatchAction(current, actor, action);
+  if (isFriendsState(current)) {
+    const result = applyFriendsAction(current, current.active.actor, action);
+    game = result.match;
+    played = result.played;
+  } else if (isFullState(current)) {
+    if (action.type === "call-friend") throw new InvalidMove("This room does not use a friend call.");
+    const result = applyMatchAction(current, current.active.actor, action);
     game = result.match;
     played = result.played;
   } else {
     if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
-    ({ game, played } = playCards(current, actor, action.cards));
+    ({ game, played } = playCards(current, current.actor, action.cards));
   }
   const phase = game.result ? "finished" : "playing";
-  const status = isFullState(game) ? `full-${phase}` as const : phase;
+  const status = statusFor(modeOf(room), phase);
   const next = activeTurn(game).actor;
   const deadline = game.result ? null : after(now, room.seats.some((seat) => seat.game_seat === next && seat.forfeited) ? 0 : TURN_MS);
   return {
@@ -89,7 +108,8 @@ function play(room: RoomSnapshot, now: Date, action: MatchAction, kind: "played"
     kind,
     payload: {
       actor, requested: "cards" in action ? action.cards : [], played, state: game, deadline,
-      ...(isFullState(game) ? { action: action.type } : {}),
+      ...("active" in game ? { action: action.type } : {}),
+      ...(action.type === "call-friend" ? { friend: { face: action.face, occurrence: action.occurrence } } : {}),
     },
   };
 }
@@ -116,8 +136,9 @@ export function planTimeout(room: RoomSnapshot, now: Date): TurnUpdate | undefin
   const actor = activeTurn(room.game).actor;
   const seat = room.seats.find((member) => member.game_seat === actor)!;
   const changedSeat = seat.forfeited ? undefined : { ...seat, forfeited: true };
-  const action: MatchAction = isFullState(room.game)
-    ? chooseMatchAction(matchSeatView(room.game, actor)) : { type: "play", cards: houseMove(room.game) };
+  const game = room.game;
+  const action: FriendsAction = isFriendsState(game) ? chooseFriendsAction(friendsSeatView(game, game.active.actor))
+    : isFullState(game) ? chooseMatchAction(matchSeatView(game, game.active.actor)) : { type: "play", cards: houseMove(game) };
   const next = changedSeat ? { ...room, seats: room.seats.map((member) => member.slot === seat.slot ? changedSeat : member) } : room;
   return { ...play(next, now, action, "timeout"), changedSeat };
 }

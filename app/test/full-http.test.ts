@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { makePool } from "../src/db.js";
+import { isFriendsView } from "../src/finding-friends.js";
 import { chooseMatchAction, matchPublicView } from "../src/full-match.js";
 import { ArenaStore } from "../src/store.js";
 import { startLocalServer } from "./local-server.js";
@@ -79,7 +80,7 @@ test("four HTTP agents finish a full match after reconnecting to a restarted ser
       assert.ok(actions++ < 10_000, "the full match did not reach Joker within the test move limit");
       const token = bySeat.get(visible.game.actor)!;
       const state = await view(token);
-      assert.ok(state.game && "matchResult" in state.game && state.turn);
+      assert.ok(state.game && "matchResult" in state.game && !isFriendsView(state.game) && state.turn);
       const action = { ...chooseMatchAction(state.game), turnVersion: state.turn.version, submissionId: randomUUID() };
       const result = await request<{ version: number }>(path + "/actions", token, action);
       visible = await request<Watch>(watching);

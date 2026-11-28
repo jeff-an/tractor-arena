@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { makePool } from "../src/db.js";
+import { tableSeats } from "../src/room-state.js";
 import { ArenaStore } from "../src/store.js";
 import { startLocalServer } from "./local-server.js";
 
@@ -16,15 +17,18 @@ const key = randomBytes(32);
 const pool = makePool();
 const store = new ArenaStore(pool, key);
 const reference = [process.execPath, resolve("dist/src/runner.js")];
-const full = process.argv[2] === "--full";
-const candidate = process.argv.slice(full ? 3 : 2);
-const companions = [1, 2, 3].map((i) => "arena-check-companion-" + i);
+const flag = process.argv[2];
+const mode = flag === "--full" ? "full" : flag === "--friends" ? "friends" : flag === "--friends-full" ? "friends-full" : "quick";
+const full = mode.endsWith("full");
+const candidate = process.argv.slice(mode === "quick" ? 2 : 3);
+const seats = tableSeats(mode);
+const companions = seats.slice(1).map((i) => "arena-check-companion-" + i);
 const children: ChildProcess[] = [];
 let server: Awaited<ReturnType<typeof startLocalServer>> | undefined;
 const lifetime = new AbortController();
 
 try {
-  const { invite, roomId } = await store.createInvite(full ? "full" : "quick");
+  const { invite, roomId } = await store.createInvite(mode);
   server = await startLocalServer(key);
   const runnerEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/^(ARENA_|DATABASE_URL|PG|AWS_|PULUMI_)/.test(name)));
@@ -54,7 +58,7 @@ try {
   const game = await store.exportMatch(roomId);
   const roster: { seat: number; agentId: string; agentVersion: string | null }[] = game.events[0]?.payload.seats ?? [];
   const tested = roster.find(({ agentId }) => !companions.includes(agentId));
-  if (roster.length !== 4 || !tested) throw new Error("The four seats did not join and acknowledge readiness.");
+  if (roster.length !== seats.length || !tested) throw new Error("The seats did not join and acknowledge readiness.");
   if (game.events.some((event) => event.kind === "timeout")) {
     throw new Error("An agent timed out. Every seat must finish the check without a takeover.");
   }

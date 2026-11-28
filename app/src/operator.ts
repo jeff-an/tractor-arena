@@ -19,14 +19,14 @@ try {
     }
   } else {
     const store = new ArenaStore(pool, signingKey());
-    if (operation === "invite" && (!id || id === "full")) {
-      console.log(JSON.stringify(await store.createInvite(id === "full" ? "full" : "quick")));
+    if (operation === "invite" && (id === undefined || id === "" || id === "full" || id === "friends" || id === "friends-full")) {
+      console.log(JSON.stringify(await store.createInvite(id ? id : "quick")));
     } else if (operation === "export" && id) {
       console.log(JSON.stringify(await store.exportMatch(id)));
     } else if (operation === "revoke" && id) {
       if (!await store.revokeInvite(id)) throw new Error("No open room found.");
     } else {
-      throw new Error("Use invite [full], export <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
+      throw new Error("Use invite [full|friends|friends-full], export <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
     }
   }
 } finally {

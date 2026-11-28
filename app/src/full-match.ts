@@ -3,19 +3,19 @@ import {
   cardFace, faceRank, FULL_RULESET, houseMove, InvalidMove, playCards, playerHands, prepareDeal, printedSuit,
   publicView, randomSource, SEATS, shuffleDeck,
 } from "./game.js";
-import type { Game, Level, Rank, Result, Seat, Suit, Trump } from "./game.js";
+import type { Game, Level, Rank, Result, Seat, Suit, TableSeat, Trump } from "./game.js";
 
-type Bid = { seat: Seat; cards: number[]; suit: Suit };
-type Declaration = {
+type Bid<S extends TableSeat> = { seat: S; cards: number[]; suit: Suit };
+export type Declaration<S extends TableSeat = Seat> = {
   phase: "declare";
   seed: string;
   deck: number[];
   level: Rank;
-  dealer: Seat;
-  actor: Seat;
+  dealer: S;
+  actor: S;
   attempts: number;
   remaining: number;
-  bid: Bid | null;
+  bid: Bid<S> | null;
 };
 type DealResult = { deal: number; dealer: Seat; trump: Trump; result: Result };
 type Placement = { seat: Seat; team: 0 | 1; level: Level; place: 1 | 3 };
@@ -56,21 +56,21 @@ export function newFullMatch(seed = randomBytes(32).toString("hex")): FullMatch 
   return { ruleset: FULL_RULESET, seed, levels, deals: [], active: startDeal(seed, levels, 1, firstSeat), result: null };
 }
 
-function declare(match: FullMatch, round: Declaration, action: MatchAction): FullMatch {
+export function declareTrump<S extends TableSeat>(round: Declaration<S>, hand: number[], action: MatchAction): Bid<S> | null {
   if (action.type === "play") throw new InvalidMove("You must declare trump or pass.");
-  let bid = round.bid;
-  if (action.type === "declare") {
-    const hand = playerHands(round.deck)[round.actor];
-    const cards = [...action.cards].sort((a, b) => a - b);
-    const suit = cards.length ? printedSuit(cards[0]) : null;
-    if (!suit || cards.length === 0 || cards.length > 2 || new Set(cards).size !== cards.length ||
-        !cards.every((card) => hand.includes(card) && faceRank(card) === round.level && printedSuit(card) === suit)) {
-      throw new InvalidMove("Declare one or two identical cards of the current level.");
-    }
-    if (bid && cards.length <= bid.cards.length) throw new InvalidMove("The declaration must overcall the current bid.");
-    bid = { seat: round.actor, cards, suit };
+  if (action.type === "pass") return round.bid;
+  const cards = [...action.cards].sort((a, b) => a - b);
+  const suit = cards.length ? printedSuit(cards[0]) : null;
+  if (!suit || cards.length > 2 || new Set(cards).size !== cards.length ||
+      !cards.every((card) => hand.includes(card) && faceRank(card) === round.level && printedSuit(card) === suit)) {
+    throw new InvalidMove("Declare one or two identical cards of the current level.");
   }
+  if (round.bid && cards.length <= round.bid.cards.length) throw new InvalidMove("The declaration must overcall the current bid.");
+  return { seat: round.actor, cards, suit };
+}
 
+function declare(match: FullMatch, round: Declaration, action: MatchAction): FullMatch {
+  const bid = declareTrump(round, playerHands(round.deck)[round.actor], action);
   if (round.remaining > 1) {
     return { ...match, active: { ...round, bid, remaining: round.remaining - 1, actor: nextSeat(round.actor) } };
   }
@@ -126,15 +126,17 @@ export function matchSeatView(match: FullMatch, seat: Seat) {
   return { ...matchPublicView(match), seat, hand: cards.map((id) => ({ id, face: cardFace(id) })) };
 }
 
-export function chooseMatchAction(view: ReturnType<typeof matchSeatView>): MatchAction {
-  if (view.phase === "declare") {
-    const held = view.hand.filter(({ id }) => faceRank(id) === view.level);
-    for (const { face } of held) {
-      const copies = held.filter((card) => card.face === face).map((card) => card.id);
-      if (copies.length === 2 && (view.bid?.cards.length ?? 0) < 2) return { type: "declare", cards: copies };
-    }
-    return !view.bid && held.length ? { type: "declare", cards: [held[0].id] } : { type: "pass" };
+export function chooseDeclaration(view: { hand: { id: number; face: string }[]; level: Rank; bid: { cards: number[] } | null }): MatchAction {
+  const held = view.hand.filter(({ id }) => faceRank(id) === view.level);
+  for (const { face } of held) {
+    const copies = held.filter((card) => card.face === face).map((card) => card.id);
+    if (copies.length === 2 && (view.bid?.cards.length ?? 0) < 2) return { type: "declare", cards: copies };
   }
+  return !view.bid && held.length ? { type: "declare", cards: [held[0].id] } : { type: "pass" };
+}
+
+export function chooseMatchAction(view: ReturnType<typeof matchSeatView>): MatchAction {
+  if (view.phase === "declare") return chooseDeclaration(view);
   return {
     type: "play",
     cards: houseMove({ actor: view.actor, phase: view.phase, trump: view.trump, trick: view.trick,

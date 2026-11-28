@@ -1,8 +1,8 @@
 import type pg from "pg";
 import type { EventKind, Receipt, TurnUpdate } from "./room-state.js";
-import type { Seat } from "./game.js";
+import type { TableSeat } from "./game.js";
 
-export type StoredReceipt = { slot: Seat; submission_id: string; request_hash: string; response: Receipt };
+export type StoredReceipt = { slot: TableSeat; submission_id: string; request_hash: string; response: Receipt };
 
 export const snapshotColumns = `r.*, COALESCE((SELECT json_agg(s ORDER BY s.slot)
   FROM arena.seats s WHERE s.room_id = r.id), '[]') AS seats`;

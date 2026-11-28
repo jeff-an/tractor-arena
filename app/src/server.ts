@@ -14,7 +14,8 @@ const cache = roomCache();
 const store = new ArenaStore(pool, signingKey(), cache);
 const stop = new AbortController();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OPAQUE_TOKEN = /^(?:full_)?[A-Za-z0-9_-]{43}$/;
+const OPAQUE_TOKEN = /^(?:(?:full|friends)_)?[A-Za-z0-9_-]{43}$/;
+const FRIEND_FACE = /^(?:[2-9JQKA]|10)[CDHS]$/;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const pollCounts = new Map<string, number>();
 
@@ -167,12 +168,15 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const turnVersion = integer(input.turnVersion, 1, 2_147_483_647, "turnVersion");
     if (input.type === "extend" || input.type === "pass") {
       json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type }));
+    } else if (input.type === "call-friend" && (input.occurrence === 1 || input.occurrence === 2)) {
+      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type,
+        face: validateString(input.face, FRIEND_FACE, "face"), occurrence: input.occurrence }));
     } else if ((input.type === "play" || input.type === "declare") && Array.isArray(input.cards) &&
       input.cards.length > 0 && input.cards.length <= (input.type === "declare" ? 2 : 33)) {
       const cards = input.cards.map((card) => integer(card, 0, 107, "card")).sort((a, b) => a - b);
       json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type, cards }));
     } else {
-      throw new ArenaError(400, "Specify a valid play, extend, declare, or pass action.");
+      throw new ArenaError(400, "Specify a valid play, extend, declare, pass, or call-friend action.");
     }
   } else {
     throw new ArenaError(404, "Endpoint not found.");
