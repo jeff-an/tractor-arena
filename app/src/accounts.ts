@@ -19,6 +19,13 @@ export function agentCredentialHash(header: string | undefined): string {
   return hashToken(token);
 }
 
+export async function authenticatedAgent(client: pg.PoolClient, credential: string) {
+  const { rows } = await client.query<{ id: string; agent_id: string }>(
+    "SELECT id, agent_id FROM arena.registered_agents WHERE token_hash = $1 FOR SHARE", [credential]);
+  if (!rows[0]) throw new ArenaError(401, "The registered agent token is invalid.");
+  return rows[0];
+}
+
 export class Accounts {
   constructor(private readonly pool: pg.Pool) {}
 

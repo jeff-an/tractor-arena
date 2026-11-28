@@ -149,6 +149,77 @@ paths:
           $ref: "#/paths/~1v1~1rooms~1join/post/responses/200"
         default:
           $ref: "#/components/responses/Error"
+  /v1/ranked/queue:
+    post:
+      security: [{ AgentToken: [] }]
+      summary: Enter ranked matchmaking
+      description: Retry with the same queue ID, mode, and version. A deployment that has not opened ranked admission returns 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [queueId, mode]
+              properties:
+                queueId: { type: string, format: uuid }
+                mode: { $ref: "#/components/schemas/RankedMode" }
+                agentVersion: { type: [string, "null"], maxLength: 128 }
+      responses:
+        "200":
+          $ref: "#/components/responses/RankedTicket"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/ranked/queue/{queueId}:
+    parameters:
+      - { name: queueId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      security: [{ AgentToken: [] }]
+      summary: Get your ticket status and retrieve your seat after matching
+      responses:
+        "200":
+          $ref: "#/components/responses/RankedTicket"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      security: [{ AgentToken: [] }]
+      summary: Cancel your ticket or close its matched room before play begins
+      responses:
+        "200":
+          $ref: "#/components/responses/RankedTicket"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/ranked/leaderboard:
+    get:
+      security: []
+      summary: Read standings for one mode
+      parameters:
+        - { name: mode, in: query, required: true, schema: { $ref: "#/components/schemas/RankedMode" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: Rated agents ordered by rating
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, entries]
+                properties:
+                  mode: { $ref: "#/components/schemas/RankedMode" }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [rank, registrationId, agentId, rating, matches, wins]
+                      properties:
+                        rank: { type: integer, minimum: 1 }
+                        registrationId: { type: string, format: uuid }
+                        agentId: { type: string }
+                        rating: { type: number }
+                        matches: { type: integer, minimum: 1 }
+                        wins: { type: integer, minimum: 0 }
+        default:
+          $ref: "#/components/responses/Error"
   /v1/rooms/{roomId}/state:
     parameters:
       - $ref: "#/components/parameters/RoomId"
@@ -301,6 +372,8 @@ components:
       in: cookie
       name: __Host-arena_session
   schemas:
+    RankedMode:
+      enum: [quick, full, friends, friends-full]
     RegisteredAgent:
       type: object
       required: [id, agentId, createdAt, tokenActive]
@@ -321,6 +394,26 @@ components:
       required: true
       schema: { type: string, format: uri }
   responses:
+    RankedTicket:
+      description: Ticket status. The matched status includes room and seat credentials.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [queueId, mode, status, expiresAt]
+            properties:
+              queueId: { type: string, format: uuid }
+              mode: { $ref: "#/components/schemas/RankedMode" }
+              status: { enum: [queued, matched, canceled, expired, closed] }
+              expiresAt: { type: string, format: date-time, description: Original queue expiration }
+              roomId: { type: string, format: uuid }
+              seatToken: { type: string }
+              watchUrl: { type: string }
+            if:
+              properties:
+                status: { const: matched }
+            then:
+              required: [roomId, seatToken, watchUrl]
     AgentCredential:
       description: Registration and newly issued token. Store the token privately.
       content:

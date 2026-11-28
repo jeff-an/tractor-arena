@@ -1,5 +1,8 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import { authenticatedAgent } from "./accounts.js";
+import { capabilityForMode, capabilityFromToken, capabilityOf, roomToken } from "./capabilities.js";
+import type { RoomCapability } from "./capabilities.js";
 import { transaction } from "./db.js";
 import { deal, randomSource, seatView, shuffled } from "./game.js";
 import { friendsSeatView, newFriendsMatch } from "./finding-friends.js";
@@ -9,19 +12,15 @@ import type { MatchEvent } from "./replay.js";
 import { roomDates } from "./redis-cache.js";
 import type { RoomCache } from "./redis-cache.js";
 import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-journal.js";
-import { event, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
+import { clock, closeLobby, event, lockLobbyIp, requireSeatCapacity, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, hashToken, isFriendsState, isFullState, modeOf, planAction, planTimeout, PLAYING_STATUSES,
-  requireMember, requireRoom, roomStatus, statusFor, tableSeats, TURN_MS, turnReceipt, WAITING_STATUSES,
+  activeTurn, after, ArenaError, hashToken, isFriendsState, isFullState, isRanked, modeOf, planAction, planTimeout, PLAYING_STATUSES,
+  READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, TURN_MS, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
 import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
 
-const READY_MS = 60_000;
 const INVITE_DAYS = 7;
-const IP_SEAT_LIMIT = 5;
-type Capability = "" | "full" | "friends";
-const capability = (mode: RoomMode): Capability => mode.startsWith("friends") ? "friends" : mode === "full" ? "full" : "";
 
 function gameSeatView(game: NonNullable<Room["game"]>, seat: NonNullable<Member["game_seat"]>) {
   if (isFriendsState(game)) return friendsSeatView(game, seat);
@@ -34,11 +33,6 @@ async function roomForUpdate(client: pg.PoolClient, id: string): Promise<Room> {
   const room = result.rows[0];
   requireRoom(room);
   return room;
-}
-
-async function clock(client: pg.PoolClient): Promise<Date> {
-  const result = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
-  return result.rows[0].now;
 }
 
 async function members(client: pg.PoolClient, roomId: string): Promise<Member[]> {
@@ -82,14 +76,9 @@ export class ArenaStore {
     await this.pool.query("SELECT 1 FROM arena.rooms LIMIT 1");
   }
 
-  private token(purpose: "view" | "seat", kind: Capability, ...values: string[]): string {
-    const hash = createHmac("sha256", this.key).update(JSON.stringify([kind ? kind + "-" + purpose : purpose, ...values]));
-    return (kind ? kind + "_" : "") + hash.digest("base64url");
-  }
-
   async createInvite(mode: RoomMode = "quick") {
     const id = randomUUID();
-    const kind = capability(mode);
+    const kind = capabilityForMode(mode);
     const invite = (kind ? kind + "_" : "") + randomBytes(32).toString("base64url");
     const expiresAt = after(new Date(), INVITE_DAYS * 86_400_000);
     await this.pool.query("INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status) VALUES ($1, $2, $3, $4)",
@@ -111,40 +100,34 @@ export class ArenaStore {
     return transaction(this.pool, async (client) => {
       let accountAgent: string | null = null;
       if (credential) {
-        const { rows } = await client.query<{ id: string; agent_id: string }>(
-          "SELECT id, agent_id FROM arena.registered_agents WHERE token_hash = $1 FOR SHARE", [credential]);
-        if (!rows[0]) throw new ArenaError(401, "The registered agent token is invalid.");
-        if (rows[0].agent_id !== input.agentId) throw new ArenaError(403, "The registered agent ID does not match the token.");
-        accountAgent = rows[0].id;
+        const agent = await authenticatedAgent(client, credential);
+        if (agent.agent_id !== input.agentId) throw new ArenaError(403, "The registered agent ID does not match the token.");
+        accountAgent = agent.id;
       }
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended(host($1::inet), 0))", [ip]);
+      await lockLobbyIp(client, ip);
       const rooms = await client.query<Room>(
         "SELECT * FROM arena.rooms WHERE invite_hash = $1 FOR UPDATE", [hashToken(input.invite)]);
       const room = rooms.rows[0];
       requireRoom(room);
+      if (isRanked(room)) throw new ArenaError(404, "Room unavailable.");
       const mode = modeOf(room);
-      const kind = capability(mode);
+      const kind = capabilityOf(room);
       const table = tableSeats(mode);
       const seats = await members(client, room.id);
       const joinHash = hashToken(input.joinId);
-      const seatToken = this.token("seat", kind, room.id, input.joinId);
+      const seatToken = roomToken(this.key, "seat", kind, room.id, input.joinId);
       const prior = seats.find((seat) => seat.join_id_hash === joinHash);
       if (prior) {
         if (input.agentId !== prior.agent_id || input.agentVersion !== prior.agent_version ||
             accountAgent !== (prior.registered_agent_id ?? null)) {
           throw new ArenaError(409, "The join ID is already in use.");
         }
-        return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
+        return { roomId: room.id, seatToken, watchToken: roomToken(this.key, "view", kind, room.id) };
       }
       const now = await clock(client);
       if (room.invite_expires_at <= now) throw new ArenaError(404, "Room unavailable.");
       if (roomStatus(room) !== "waiting" || seats.length === table.length) throw new ArenaError(409, "The room has no open seat.");
-      const active = await client.query<{ count: number }>(`
-        SELECT count(*)::int FROM arena.seats s JOIN arena.rooms r ON r.id = s.room_id
-        WHERE s.origin_ip = $1::inet AND (r.status = ANY($3::text[])
-          OR (r.status = ANY($4::text[]) AND r.invite_expires_at > $2))
-      `, [ip, now, PLAYING_STATUSES, WAITING_STATUSES]);
-      if (active.rows[0].count >= IP_SEAT_LIMIT) throw new ArenaError(429, "This IP has five active seats.");
+      await requireSeatCapacity(client, ip, now);
       const slot = table.find((n) => !seats.some((s) => s.slot === n))!;
       await client.query(`
         INSERT INTO arena.seats
@@ -153,7 +136,7 @@ export class ArenaStore {
       `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, mode.endsWith("full") ? 3 : 1, accountAgent]);
       if (seats.length + 1 === table.length) await openCheck(client, room.id, now);
       else await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [room.id]);
-      return { roomId: room.id, seatToken, watchToken: this.token("view", kind, room.id) };
+      return { roomId: room.id, seatToken, watchToken: roomToken(this.key, "view", kind, room.id) };
     });
   }
 
@@ -163,6 +146,10 @@ export class ArenaStore {
       const room = await roomForUpdate(client, id);
       const member = requireMember(await members(client, id), token);
       if (roomStatus(room) !== "waiting") throw new ArenaError(409, "The match has already started.");
+      if (isRanked(room)) {
+        await closeLobby(client, id);
+        return;
+      }
       await client.query("DELETE FROM arena.seats WHERE room_id = $1 AND slot = $2", [id, member.slot]);
       await client.query(`
         UPDATE arena.rooms SET ready_id = NULL, ready_deadline = NULL, version = version + 1 WHERE id = $1
@@ -176,6 +163,7 @@ export class ArenaStore {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       requireMember(seats, token);
+      if (isRanked(room)) throw new ArenaError(409, "Ranked rooms use a single ready check.");
       const count = tableSeats(modeOf(room)).length;
       if (roomStatus(room) !== "waiting" || seats.length !== count) {
         throw new ArenaError(409, count === 4 ? "Four seats must be filled." : "Five seats must be filled.");
@@ -207,7 +195,7 @@ export class ArenaStore {
         return;
       }
       const game = mode === "quick" ? deal() : mode === "full" ? newFullMatch() : newFriendsMatch(mode === "friends-full");
-      const status = statusFor(mode, "playing");
+      const status = statusFor(mode, "playing", isRanked(room));
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
       for (const [index, member] of assignment.entries()) {
         await client.query("UPDATE arena.seats SET game_seat = $3 WHERE room_id = $1 AND slot = $2",
@@ -221,6 +209,7 @@ export class ArenaStore {
       await event(client, id, version, "started", {
         state: game,
         deadline: after(now, TURN_MS),
+        ...(isRanked(room) ? { ranked: true } : {}),
         seats: assignment.map((member, seat) => ({
           seat, agentId: member.agent_id, agentVersion: member.agent_version,
           ...(table.length === 4 ? { team: seat % 2 } : {}),
@@ -281,10 +270,9 @@ export class ArenaStore {
     };
   }
 
-  private requireWatchToken(id: string, token: string): Capability {
-    const kind = token.length === 51 && token.startsWith("friends_") ? "friends"
-      : token.length === 48 && token.startsWith("full_") ? "full" : "";
-    const expected = Buffer.from(this.token("view", kind, id));
+  private requireWatchToken(id: string, token: string): RoomCapability {
+    const kind = capabilityFromToken(token);
+    const expected = Buffer.from(roomToken(this.key, "view", kind, id));
     const given = Buffer.from(token);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new ArenaError(404, "Room unavailable.");
@@ -295,7 +283,7 @@ export class ArenaStore {
   async watch(id: string, token: string) {
     const kind = this.requireWatchToken(id, token);
     const room = await this.snapshot(id);
-    if (capability(modeOf(room)) !== kind) throw new ArenaError(404, "Room unavailable.");
+    if (capabilityOf(room) !== kind) throw new ArenaError(404, "Room unavailable.");
     return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
       game: room.game ? spectatorGame(room.game) : null };
   }
@@ -303,7 +291,7 @@ export class ArenaStore {
   async replay(id: string, token: string, after: number, limit: number) {
     const kind = this.requireWatchToken(id, token);
     const room = await this.postgresSnapshot(id);
-    if (capability(modeOf(room)) !== kind) throw new ArenaError(404, "Room unavailable.");
+    if (capabilityOf(room) !== kind) throw new ArenaError(404, "Room unavailable.");
     if (roomStatus(room) !== "finished" || !room.game) throw new ArenaError(409, "The match must be finished.");
 
     const [page, base] = await Promise.all([

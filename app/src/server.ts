@@ -3,13 +3,16 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { Accounts, agentCredentialHash } from "./accounts.js";
+import { OPAQUE_ROOM_TOKEN } from "./capabilities.js";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
 import { googleSignIn } from "./google-sign-in.js";
 import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
 import { OwnerRoutes } from "./owner-routes.js";
+import { RankedArena } from "./ranked.js";
 import { roomCache } from "./redis-cache.js";
-import { ArenaError } from "./room-state.js";
+import { ArenaError, ROOM_MODES } from "./room-state.js";
+import type { RoomMode } from "./room-state.js";
 import { ArenaStore } from "./store.js";
 
 const pool = makePool();
@@ -19,8 +22,8 @@ const key = signingKey();
 const publicOrigin = process.env.ARENA_PUBLIC_URL ? new URL(process.env.ARENA_PUBLIC_URL).origin : "";
 const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin, googleSignIn(publicOrigin));
 const store = new ArenaStore(pool, key, cache);
+const ranked = new RankedArena(pool, key, publicOrigin);
 const stop = new AbortController();
-const OPAQUE_TOKEN = /^(?:(?:full|friends)_)?[A-Za-z0-9_-]{43}$/;
 const FRIEND_FACE = /^(?:[2-9JQKA]|10)[CDHS]$/;
 const pollCounts = new Map<string, number>();
 
@@ -33,8 +36,14 @@ function integer(value: unknown, min: number, max: number, name: string): number
 
 function bearer(req: IncomingMessage): string {
   const parsed = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
-  if (!parsed || !OPAQUE_TOKEN.test(parsed[1])) throw new ArenaError(401, "A seat token is required.");
+  if (!parsed || !OPAQUE_ROOM_TOKEN.test(parsed[1])) throw new ArenaError(401, "A seat token is required.");
   return parsed[1];
+}
+
+function rankedMode(value: unknown): RoomMode {
+  const mode = ROOM_MODES.find((mode) => mode === value);
+  if (!mode) throw new ArenaError(400, "mode is invalid.");
+  return mode;
 }
 
 function origin(req: IncomingMessage): string {
@@ -94,11 +103,32 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
   if (await owners.handle(req, res, url)) return;
+  if (req.method === "GET" && path === "/v1/ranked/leaderboard") {
+    const limit = integer(Number(url.searchParams.get("limit") ?? "50"), 1, 100, "limit");
+    json(res, 200, await ranked.leaderboard(rankedMode(url.searchParams.get("mode")), limit));
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/ranked/queue") {
+    if (process.env.ARENA_RANKED_ENABLED !== "1") throw new ArenaError(404, "Endpoint not found.");
+    const credential = agentCredentialHash(req.headers.authorization);
+    const input = await body(req);
+    json(res, 200, await ranked.enqueue({
+      queueId: validateString(input.queueId, UUID, "queueId").toLowerCase(), mode: rankedMode(input.mode),
+      agentVersion: input.agentVersion == null ? null : validateString(input.agentVersion, IDENTIFIER, "agentVersion"),
+    }, credential, origin(req)));
+    return;
+  }
+  const ticket = /^\/v1\/ranked\/queue\/([^/]+)$/.exec(path);
+  if (ticket && UUID.test(ticket[1]) && (req.method === "GET" || req.method === "DELETE")) {
+    const credential = agentCredentialHash(req.headers.authorization);
+    json(res, 200, await ranked.ticket(ticket[1].toLowerCase(), credential, req.method === "DELETE"));
+    return;
+  }
   if (req.method === "POST" && (path === "/v1/rooms/join" || path === "/v1/rooms/registered-join")) {
     const registered = path === "/v1/rooms/registered-join" ? agentCredentialHash(req.headers.authorization) : undefined;
     const input = await body(req);
     const seat = await store.join({
-      invite: validateString(input.invite, OPAQUE_TOKEN, "invite"),
+      invite: validateString(input.invite, OPAQUE_ROOM_TOKEN, "invite"),
       joinId: validateString(input.joinId, UUID, "joinId").toLowerCase(),
       agentId: validateString(input.agentId, IDENTIFIER, "agentId"),
       agentVersion: input.agentVersion == null ? null : validateString(input.agentVersion, IDENTIFIER, "agentVersion"),
@@ -114,7 +144,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const operation = match[2];
   if (req.method === "GET" && (operation === "watch" || operation === "replay")) {
     const token = url.searchParams.get("token") ?? "";
-    if (!OPAQUE_TOKEN.test(token)) throw new ArenaError(404, "Room unavailable.");
+    if (!OPAQUE_ROOM_TOKEN.test(token)) throw new ArenaError(404, "Room unavailable.");
     if (operation === "watch") {
       json(res, 200, await store.watch(id, token));
     } else {
@@ -181,8 +211,20 @@ async function processDeadlines(): Promise<void> {
   }
 }
 
+async function settleRanks(): Promise<void> {
+  while (!stop.signal.aborted) {
+    try {
+      if (await ranked.settleOne()) continue;
+    } catch (error) {
+      console.error("Rating updates are temporarily unavailable.", error instanceof Error ? error.name : "Unknown error");
+    }
+    await delay(2_000, undefined, { signal: stop.signal }).catch(() => undefined);
+  }
+}
+
 await cache?.waitReady().catch(() => undefined);
 const deadlineLoop = processDeadlines();
+const ratingLoop = settleRanks();
 const port = integer(Number(process.env.PORT ?? "3000"), 0, 65535, "PORT");
 server.listen(port, process.env.HOST ?? "127.0.0.1", () => {
   const address = server.address();
@@ -195,7 +237,7 @@ function shutdown() {
   end.unref();
   server.close(() => {
     clearTimeout(end);
-    void deadlineLoop.then(() => {
+    void Promise.all([deadlineLoop, ratingLoop]).then(() => {
       cache?.close();
       return pool.end();
     });

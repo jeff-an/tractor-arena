@@ -7,6 +7,8 @@ import { FULL_RULESET, houseMove, InvalidMove, playCards, SEATS } from "./game.j
 import type { Game, TableSeat } from "./game.js";
 
 export const TURN_MS = 60_000;
+export const READY_MS = 60_000;
+export const IP_SEAT_LIMIT = 5;
 const CHIP_MS = 30_000;
 
 export class ArenaError extends Error {
@@ -16,7 +18,8 @@ export class ArenaError extends Error {
 type Status = "waiting" | "playing" | "finished";
 const roomPrefixes = { quick: "", full: "full-", friends: "friends-", "friends-full": "friends-full-" } as const;
 export type RoomMode = keyof typeof roomPrefixes;
-type VariantStatus = `${typeof roomPrefixes[RoomMode]}${Status}`;
+export const ROOM_MODES = Object.keys(roomPrefixes) as RoomMode[];
+type VariantStatus = `${"ranked-" | ""}${typeof roomPrefixes[RoomMode]}${Status}`;
 type RoomState = Game | FullMatch | FriendsMatch;
 export type Room = {
   id: string;
@@ -57,16 +60,18 @@ export type TurnUpdate = {
 
 export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
 export const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
-export const statusFor = (mode: RoomMode, status: Status): VariantStatus => `${roomPrefixes[mode]}${status}`;
-export const WAITING_STATUSES = (Object.keys(roomPrefixes) as RoomMode[]).map((mode) => statusFor(mode, "waiting"));
-export const PLAYING_STATUSES = (Object.keys(roomPrefixes) as RoomMode[]).map((mode) => statusFor(mode, "playing"));
+export const statusFor = (mode: RoomMode, status: Status, ranked = false): VariantStatus => `${ranked ? "ranked-" : ""}${roomPrefixes[mode]}${status}`;
+export const WAITING_STATUSES = ROOM_MODES.flatMap((mode) => [statusFor(mode, "waiting"), statusFor(mode, "waiting", true)]);
+export const PLAYING_STATUSES = ROOM_MODES.flatMap((mode) => [statusFor(mode, "playing"), statusFor(mode, "playing", true)]);
+export const isRanked = (room: Room) => room.status.startsWith("ranked-");
 export const modeOf = (room: Room): RoomMode => {
-  if (room.status.startsWith("friends-full-")) return "friends-full";
-  if (room.status.startsWith("friends-")) return "friends";
-  return room.status.startsWith("full-") ? "full" : "quick";
+  const status = room.status.replace(/^ranked-/, "");
+  if (status.startsWith("friends-full-")) return "friends-full";
+  if (status.startsWith("friends-")) return "friends";
+  return status.startsWith("full-") ? "full" : "quick";
 };
 export const tableSeats = (mode: RoomMode) => mode.startsWith("friends") ? FRIENDS_SEATS : SEATS;
-export const roomStatus = (room: Room) => room.status.slice(roomPrefixes[modeOf(room)].length) as Status | "closed";
+export const roomStatus = (room: Room) => room.status.slice((isRanked(room) ? 7 : 0) + roomPrefixes[modeOf(room)].length) as Status | "closed";
 export const isFriendsState = (game: RoomState): game is FriendsMatch => game.ruleset === FRIENDS_FULL || game.ruleset === FRIENDS_QUICK;
 export const isFullState = (game: RoomState): game is FullMatch => "active" in game && game.ruleset === FULL_RULESET;
 export const activeTurn = (game: RoomState) => "active" in game ? game.active : game;
@@ -101,7 +106,7 @@ function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "playe
     ({ game, played } = playCards(current, current.actor, action.cards));
   }
   const phase = game.result ? "finished" : "playing";
-  const status = statusFor(modeOf(room), phase);
+  const status = statusFor(modeOf(room), phase, isRanked(room));
   const next = activeTurn(game).actor;
   const deadline = game.result ? null : after(now, room.seats.some((seat) => seat.game_seat === next && seat.forfeited) ? 0 : TURN_MS);
   return {
