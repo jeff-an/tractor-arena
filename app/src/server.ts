@@ -7,7 +7,6 @@ import { Accounts, agentCredentialHash } from "./accounts.js";
 import { OPAQUE_ROOM_TOKEN } from "./capabilities.js";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
-import { googleSignIn } from "./google-sign-in.js";
 import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
 import { OwnerRoutes } from "./owner-routes.js";
 import { RankedArena } from "./ranked.js";
@@ -21,7 +20,7 @@ pool.on("error", () => console.error("An idle database connection closed unexpec
 const cache = roomCache();
 const key = signingKey();
 const publicOrigin = process.env.ARENA_PUBLIC_URL ? new URL(process.env.ARENA_PUBLIC_URL).origin : "";
-const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin, googleSignIn(publicOrigin));
+const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin);
 const store = new ArenaStore(pool, key, cache);
 const ranked = new RankedArena(pool, key, publicOrigin);
 const stop = new AbortController();
@@ -120,7 +119,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.end(protocol.content);
     return;
   }
-  if (await owners.handle(req, res, url)) return;
+  if (await owners.handle(req, res, url, () => origin(req))) return;
   if (req.method === "GET" && path === "/v1/ranked/leaderboard") {
     const limit = integer(Number(url.searchParams.get("limit") ?? "50"), 1, 100, "limit");
     json(res, 200, await ranked.leaderboard(rankedMode(url.searchParams.get("mode")), limit));

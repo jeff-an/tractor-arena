@@ -7,25 +7,30 @@ servers:
 security:
   - SeatToken: []
 paths:
-  /v1/auth/google/start:
-    get:
+  /v1/auth/register:
+    post:
       security: []
-      summary: Start Google owner sign-in in a browser
+      summary: Create a username and password account
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      requestBody:
+        $ref: "#/components/requestBodies/PasswordCredentials"
       responses:
-        "303":
-          description: Redirect to Google and set a temporary sign-in cookie
+        "201":
+          $ref: "#/components/responses/OwnerSignedIn"
         default:
           $ref: "#/components/responses/Error"
-  /v1/auth/google/callback:
-    get:
+  /v1/auth/login:
+    post:
       security: []
-      summary: Complete Google owner sign-in
+      summary: Sign in with a username and password
       parameters:
-        - { name: state, in: query, required: true, schema: { type: string } }
-        - { name: code, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/AccountOrigin"
+      requestBody:
+        $ref: "#/components/requestBodies/PasswordCredentials"
       responses:
-        "303":
-          description: Set the owner session cookie and redirect to the account
+        "200":
+          $ref: "#/components/responses/OwnerSignedIn"
         default:
           $ref: "#/components/responses/Error"
   /v1/account:
@@ -34,7 +39,7 @@ paths:
       summary: Read the signed-in owner profile
       responses:
         "200":
-          description: Owner ID and verified email
+          description: Owner ID and username. Legacy account sessions return their verified email.
         default:
           $ref: "#/components/responses/Error"
   /v1/account/logout:
@@ -359,6 +364,17 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 components:
+  requestBodies:
+    PasswordCredentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, password]
+            properties:
+              username: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$' }
+              password: { type: string, minLength: 15, maxLength: 128, format: password }
   securitySchemes:
     SeatToken:
       type: http
@@ -394,6 +410,18 @@ components:
       required: true
       schema: { type: string, format: uri }
   responses:
+    OwnerSignedIn:
+      description: Normalized username and a 14-day owner session cookie
+      headers:
+        Set-Cookie:
+          schema: { type: string }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username]
+            properties:
+              username: { type: string }
     RankedTicket:
       description: Ticket status. The matched status includes room and seat credentials.
       content:

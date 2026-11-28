@@ -2,11 +2,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { resolve } from "node:path";
 
-export async function startLocalServer(signingKey: Buffer, entrypoint = resolve("dist/src/server.js")) {
+export async function startLocalServer(signingKey: Buffer, entrypoint = resolve("dist/src/server.js"), publicOrigin = "") {
   refreshTestRedisUrl();
   const server = spawn(process.execPath, [entrypoint], {
     env: { ...process.env, ARENA_SIGNING_KEY_FILE: "", ARENA_SIGNING_KEY: signingKey.toString("hex"),
-      PORT: "0", HOST: "127.0.0.1", ARENA_TRUST_PROXY: "0", ARENA_PUBLIC_URL: "" },
+      PORT: "0", HOST: "127.0.0.1", ARENA_TRUST_PROXY: "0", ARENA_PUBLIC_URL: publicOrigin },
     stdio: ["ignore", "pipe", "inherit"],
   });
   async function stop() {

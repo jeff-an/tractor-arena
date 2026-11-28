@@ -4,6 +4,7 @@ import { credentialValue, SESSION_SECONDS, sessionValue } from "./accounts.js";
 import type { Accounts } from "./accounts.js";
 import type { LoginAttempt, LoginProvider } from "./google-sign-in.js";
 import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
+import { readPassword, USERNAME } from "./passwords.js";
 import { ArenaError } from "./room-state.js";
 
 const loginCookie = "__Host-arena_login";
@@ -44,7 +45,12 @@ export class OwnerRoutes {
     return { state, verifier, nonce, expires };
   }
 
-  async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+  private requireOrigin(req: IncomingMessage): void {
+    if (!this.origin || req.headers.origin !== this.origin) throw new ArenaError(403, "The request origin is invalid.");
+  }
+
+  async handle(req: IncomingMessage, res: ServerResponse, url: URL,
+    sourceIp: () => string = () => req.socket.remoteAddress ?? ""): Promise<boolean> {
     const { pathname: path, searchParams } = url;
     if (req.method === "GET" && path === "/v1/auth/google/start" && this.provider) {
       const attempt = { state: credentialValue(), verifier: credentialValue(), nonce: credentialValue(), expires: Date.now() + loginSeconds * 1000 };
@@ -63,11 +69,22 @@ export class OwnerRoutes {
       redirect(res, "/v1/account", [clear, cookie(sessionCookie, token, SESSION_SECONDS)]);
       return true;
     }
+    if (req.method === "POST" && (path === "/v1/auth/register" || path === "/v1/auth/login")) {
+      this.requireOrigin(req);
+      const input = await body(req);
+      const username = validateString(input.username, USERNAME, "username").toLowerCase();
+      const password = readPassword(input.password);
+      const previous = readCookie(req, sessionCookie);
+      const signup = path === "/v1/auth/register";
+      const token = signup ? await this.accounts.registerPassword(username, password, sourceIp(), previous)
+        : await this.accounts.signInPassword(username, password, sourceIp(), previous);
+      res.setHeader("set-cookie", cookie(sessionCookie, token, SESSION_SECONDS));
+      json(res, signup ? 201 : 200, { username });
+      return true;
+    }
     if (path !== "/v1/account" && !path.startsWith("/v1/account/")) return false;
     const token = readCookie(req, sessionCookie);
-    if ((req.method === "POST" || req.method === "DELETE") && (!this.origin || req.headers.origin !== this.origin)) {
-      throw new ArenaError(403, "The request origin is invalid.");
-    }
+    if (req.method === "POST" || req.method === "DELETE") this.requireOrigin(req);
     if (req.method === "POST" && path === "/v1/account/logout") {
       await this.accounts.signOut(token);
       res.setHeader("set-cookie", cookie(sessionCookie, "", 0));
