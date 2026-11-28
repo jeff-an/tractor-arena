@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { publishModelBenchmark } from "./benchmark-store.js";
 import { once } from "node:events";
 import { makePool, signingKey } from "./db.js";
 import { MatchMaintenance } from "./maintenance.js";
@@ -8,7 +10,10 @@ import { ArenaStore } from "./store.js";
 const pool = makePool();
 try {
   const [operation, id] = process.argv.slice(2);
-  if ((operation === "maintenance-start" || operation === "maintenance-replay") && !id) {
+  if (operation === "publish-model-benchmark" && id) {
+    const board = await publishModelBenchmark(pool, JSON.parse(readFileSync(id, "utf8")));
+    console.log(JSON.stringify({ rounds: board?.rounds, entries: board?.entries }));
+  } else if ((operation === "maintenance-start" || operation === "maintenance-replay") && !id) {
     const cache = roomCache();
     if (!cache) throw new Error("Configure Redis before running maintenance commands.");
     try {
@@ -39,7 +44,7 @@ try {
     } else if (operation === "revoke" && id) {
       if (!await store.revokeInvite(id)) throw new Error("No open room found.");
     } else {
-      throw new Error("Use invite or invite-link [quick|full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, or maintenance-replay.");
+      throw new Error("Use invite or invite-link [quick|full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, maintenance-replay, or publish-model-benchmark <record.json>.");
     }
   }
 } finally {

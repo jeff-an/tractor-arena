@@ -2,6 +2,7 @@ import { cardFace, cardPoints, effectiveSuit, faceRank, InvalidMove, playTrick, 
 import type { Play, TableSeat, Trump } from "./game.js";
 import { FRIENDS_SEATS } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
+import { gatewayChoice } from "./gateway-model.js";
 import type { gameSeatView } from "./room-state.js";
 
 type View = ReturnType<typeof gameSeatView>;
@@ -155,35 +156,19 @@ export class ModelAgent {
         const { hand, ...visible } = view;
         const { tricks, ...current } = "tricks" in visible ? visible : { ...visible, tricks: [] };
         const { completedDeals: _, ...position } = "completedDeals" in current ? current : { ...current, completedDeals: [] };
-        const response = await fetch("https://api.openai.com/v1/responses", {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(timeout),
-          headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
-          body: JSON.stringify({
-            model: this.model, store: false, max_output_tokens: 256,
-            ...(/^gpt-5-(mini|nano)(-|$)/.test(this.model) ? { reasoning: { effort: "minimal" } } : {}),
-            instructions: "You are a competitive Sheng Ji (Tractor) player. Select one of the supplied zero-indexed legal candidate actions. " +
-              "A pair uses identical cards, a tractor uses consecutive pairs, and 5, 10 and K score 5, 10 and 10. " +
-              "Defenders try to hold attackers below 80 points. In four seats your partner is opposite you. In five seats the friend call reveals the dealer's partner. " +
-              "Keep control of trump, follow the lead shape and decide when to win, preserve cards or feed points to your partner. " +
-              "Use the current public position and your own cards only.",
-            input: JSON.stringify({ position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
-              options: options.map(describe) }),
-            text: { format: { type: "json_schema", name: "tractor_action", strict: true,
-              schema: { type: "object", properties: { option: { type: "integer" } },
-                required: ["option"], additionalProperties: false } } },
-          }),
-        });
-        if (response.ok) {
-          const payload = await response.json() as { status?: string; output?: { content?: { type: string; text?: string }[] }[] };
-          const output = payload.output?.flatMap(entry => entry.content ?? []).find(entry => entry.type === "output_text")?.text;
-          const index: unknown = output ? JSON.parse(output).option : null;
-          if (payload.status === "completed" && typeof index === "number" && Number.isInteger(index) && options[index]) {
-            this.modelMoves++;
-            if (index !== 0) this.differentMoves++;
-            return options[index];
-          }
+        const rules = "Play Sheng Ji (Tractor). Select a zero-indexed option from the legal actions. " +
+          "A pair uses identical cards and a tractor uses consecutive pairs. Fives, tens and kings score 5, 10 and 10. " +
+          "Attackers collect trick points and win at 80 or more. Opposite seats partner in four-player play. " +
+          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards.";
+        const input = { position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
+          options: options.map(describe) };
+        const signal = AbortSignal.timeout(timeout);
+        if (this.model.includes("/")) {
+          const { index } = await gatewayChoice(this.model, this.key, rules, input, signal);
+          if (options[index]) return this.selected(options, index);
         } else {
-          await response.body?.cancel();
+          const index = await this.openAIChoice(rules, input, signal);
+          if (options[index]) return this.selected(options, index);
         }
       } catch {
         // The reference action is available for timeout, provider failure, and invalid output.
@@ -191,5 +176,35 @@ export class ModelAgent {
     }
     this.fallbackMoves++;
     return reference;
+  }
+
+  private selected(options: FriendsAction[], index: number): FriendsAction {
+    this.modelMoves++;
+    if (index !== 0) this.differentMoves++;
+    return options[index];
+  }
+
+  private async openAIChoice(rules: string, input: object, signal: AbortSignal): Promise<number> {
+    const reasoning = this.model.startsWith("gpt-6") ? { effort: "low" }
+      : /^gpt-5-(mini|nano)(-|$)/.test(this.model) ? { effort: "minimal" } : undefined;
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST", redirect: "error", signal,
+      headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: this.model, store: false, max_output_tokens: this.model.startsWith("gpt-6") ? 2_048 : 256,
+        ...(reasoning ? { reasoning } : {}), instructions: rules, input: JSON.stringify(input),
+        text: { format: { type: "json_schema", name: "tractor_action", strict: true,
+          schema: { type: "object", properties: { option: { type: "integer" } },
+            required: ["option"], additionalProperties: false } } },
+      }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return -1;
+    }
+    const payload = await response.json() as { status?: string; output?: { content?: { type: string; text?: string }[] }[] };
+    const output = payload.output?.flatMap(entry => entry.content ?? []).find(entry => entry.type === "output_text")?.text;
+    const index: unknown = output ? JSON.parse(output).option : null;
+    return payload.status === "completed" && typeof index === "number" && Number.isSafeInteger(index) ? index : -1;
   }
 }

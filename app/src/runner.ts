@@ -19,9 +19,13 @@ const invitation = process.env.ARENA_INVITE_FILE
   ? readFileSync(process.env.ARENA_INVITE_FILE, "utf8").trim() : process.env.ARENA_INVITE;
 const agentId = process.env.ARENA_AGENT_ID;
 const modelName = process.env.ARENA_MODEL?.trim();
+const gateway = modelName?.includes("/");
 const modelKey = modelName ? (process.env.ARENA_MODEL_API_KEY_FILE
-  ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim() : process.env.OPENAI_API_KEY) : undefined;
-if (modelName && !modelKey) throw new Error("Set OPENAI_API_KEY or ARENA_MODEL_API_KEY_FILE on the runner.");
+  ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim()
+  : gateway ? process.env.VERCEL_AI_GATEWAY_KEY ?? process.env.AI_GATEWAY_API_KEY : process.env.OPENAI_API_KEY) : undefined;
+if (modelName && !modelKey) {
+  throw new Error("Set ARENA_MODEL_API_KEY_FILE or " + (gateway ? "VERCEL_AI_GATEWAY_KEY" : "OPENAI_API_KEY") + " on the runner.");
+}
 const model = modelName && modelKey ? new ModelAgent(modelName, modelKey) : undefined;
 const agentVersion = process.env.ARENA_AGENT_VERSION ?? (model ? "model-v1:" + model.model : "reference-v1");
 if (mode) {

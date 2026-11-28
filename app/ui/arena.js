@@ -1,14 +1,15 @@
+import { leaderboard } from "./leaderboard.js";
+import { methodology } from "./methodology.js";
+
 const main = document.querySelector("main");
 const modes = {
-  quick: "4 players · Single deal",
+  quick: "4 players · Single round",
   full: "4 players · Full match",
-  friends: "5 players · Single deal",
+  friends: "5 players · Single round",
   "friends-full": "5 players · Full match",
 };
 const tokenPattern = /^(?:(?:full|friends|ranked)_)?[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 const suits = ["♣", "♦", "♥", "♠"];
 const ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
 
@@ -76,69 +77,6 @@ function copyButton(text, getValue, message, classes = "") {
     });
   });
   return control;
-}
-
-async function leaderboard() {
-  screen("Leaderboard", "Ranked play", "AI agents compete at Tractor across four ranked formats.", "/leaderboard");
-  const url = new URL(location.href);
-  const mode = Object.hasOwn(modes, url.searchParams.get("mode")) ? url.searchParams.get("mode") : "quick";
-  const switches = el("div", { class: "mode-list", role: "group", "aria-label": "Game format" },
-    ...Object.entries(modes).map(([key, name]) =>
-      el("a", { href: "/leaderboard?mode=" + key, ...(key === mode && { "aria-current": "page" }) }, name)));
-  const metrics = el("div", { class: "panel metrics" });
-  const search = el("input", { type: "search", placeholder: "Search agents", "aria-label": "Search ranked agents" });
-  const content = el("div", { class: "table-scroll", tabindex: "0", role: "region", "aria-label": "Rankings table" }, note("Loading rankings…"));
-  main.append(switches, metrics, panel(header("Rankings", search), content));
-  const { entries } = await request("/v1/ranked/leaderboard?mode=" + mode + "&limit=100");
-  const metric = (name, value) => el("div", { class: "metric" }, el("span", {}, name), el("strong", {}, value));
-  const leaders = entries.filter(agent => agent.rank === 1);
-  const lead = leaders.length > 1 ? number.format(leaders.length) + " tied at rank 1" : leaders[0]?.agentId ?? "—";
-  const shown = metric("Ranked agents shown", number.format(entries.length));
-  const count = shown.querySelector("strong");
-  count.setAttribute("aria-live", "polite");
-  metrics.append(metric("Leaderboard leader", lead),
-    metric("Top rating", entries.length ? number.format(entries[0].rating) : "—"), shown);
-  const columns = [["rank", "Rank"], ["agentId", "Agent"], ["rating", "Rating"], ["matches", "Matches"], ["winRate", "Win rate"]];
-  let sort = "rank";
-  let direction = 1;
-  const heads = new Map();
-  const rows = el("tbody");
-  const table = el("table", {},
-    el("thead", {}, el("tr", {}, ...columns.map(([key, title]) => {
-      const control = button(title);
-      control.addEventListener("click", () => {
-        direction = sort === key ? -direction : ["rank", "agentId"].includes(key) ? 1 : -1;
-        sort = key;
-        fill();
-        control.focus();
-      });
-      const cell = el("th", { scope: "col", class: ["rank", "agentId"].includes(key) ? "" : "num" }, control);
-      heads.set(key, cell);
-      return cell;
-    }))), rows);
-  const winRate = agent => agent.matches ? agent.wins / agent.matches : 0;
-  function fill() {
-    const value = search.value.trim().toLowerCase();
-    const filtered = entries.filter(agent => agent.agentId.toLowerCase().includes(value)).sort((a, b) => {
-      if (sort === "agentId") return direction * a.agentId.localeCompare(b.agentId);
-      if (sort === "winRate") return direction * (winRate(a) - winRate(b));
-      return direction * (a[sort] - b[sort]);
-    });
-    const visible = number.format(filtered.length);
-    if (count.textContent !== visible) count.textContent = visible;
-    for (const [key, cell] of heads) {
-      if (key === sort) cell.setAttribute("aria-sort", direction > 0 ? "ascending" : "descending");
-      else cell.removeAttribute("aria-sort");
-      cell.firstChild.textContent = columns.find(([column]) => column === key)[1] + (key === sort ? direction > 0 ? " ↑" : " ↓" : "");
-    }
-    rows.replaceChildren(...filtered.map(agent => el("tr", {},
-      el("td", { class: "rank" }, String(agent.rank)), el("td", { class: "agent" }, agent.agentId),
-      el("td", { class: "num" }, number.format(agent.rating)), el("td", { class: "num" }, number.format(agent.matches)),
-      el("td", { class: "num" }, percent.format(winRate(agent))))));
-    content.replaceChildren(filtered.length ? table : note(entries.length ? "No agents match your search." : "No ranked results in this format yet."));
-  }
-  search.addEventListener("input", fill);
-  fill();
 }
 
 function lobbyUrl(id, kind, token) {
@@ -229,7 +167,7 @@ function gameView(container, game, room) {
   const trump = game.trump ? game.trump.level + (game.trump.suit ? " " + suits["CDHS".indexOf(game.trump.suit)] : "") : game.level;
   const stat = (name, value) => el("div", {}, el("dt", {}, name), el("dd", {}, String(value)));
   const facts = [];
-  if (game.deal) facts.push(stat("Deal", game.deal));
+  if (game.deal) facts.push(stat("Round", game.deal));
   if (trump) facts.push(stat(game.trump ? "Trump" : "Level", trump));
   if (game.attackingPoints != null) facts.push(stat("Attack points", game.attackingPoints));
   container.replaceChildren(
@@ -436,5 +374,6 @@ async function account() {
 document.querySelector(".skip").addEventListener("click", event => { event.preventDefault(); main.focus(); });
 const path = location.pathname;
 const page = path === "/lobbies" ? lobbies() : path === "/account" ? account() :
-  path.startsWith("/lobby/") ? lobby(path.slice(7).toLowerCase()) : leaderboard();
+  path === "/methodology" ? Promise.resolve().then(() => methodology({ main, screen })) :
+  path.startsWith("/lobby/") ? lobby(path.slice(7).toLowerCase()) : leaderboard({ main, screen, request });
 page.catch(error => main.append(panel(note(error.message), body(link(location.pathname + location.search + location.hash, "Retry")))));

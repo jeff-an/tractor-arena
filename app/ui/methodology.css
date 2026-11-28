@@ -1,0 +1,300 @@
+.method-page .hero {
+  max-width: 47rem;
+  margin-bottom: clamp(32px, 5vw, 60px);
+}
+
+.method-page .hero > p:last-child {
+  max-width: 39rem;
+}
+
+.method-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 48rem) minmax(0, 13rem);
+  grid-template-areas: "reading contents";
+  column-gap: clamp(30px, 7vw, 88px);
+  align-items: start;
+}
+
+.method-article {
+  grid-area: reading;
+  min-width: 0;
+}
+
+nav.method-contents {
+  position: sticky;
+  top: 28px;
+  display: block;
+  grid-area: contents;
+  align-self: start;
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+
+.method-contents h2 {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.method-contents ul {
+  display: grid;
+  gap: 2px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+nav.method-contents a {
+  display: block;
+  padding: 6px 0;
+  border: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+nav.method-contents a:hover {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: .24em;
+}
+
+.method-section {
+  display: grid;
+  gap: 12px;
+  padding-block: clamp(28px, 4vw, 42px);
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 24px;
+}
+
+.method-section h2 {
+  font-size: clamp(23px, 3.2vw, 29px);
+  font-weight: 680;
+  line-height: 1.16;
+  letter-spacing: -.035em;
+}
+
+.method-section p {
+  max-width: 66ch;
+  color: var(--muted);
+  line-height: 1.66;
+  text-wrap: pretty;
+}
+
+.method-section p a,
+.method-upcoming > a {
+  color: var(--green);
+  text-underline-offset: .22em;
+}
+
+.method-parameters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 8px 0 0;
+  border-block: 1px solid var(--line);
+}
+
+.method-parameters > div {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+}
+
+.method-parameters > div + div {
+  border-left: 1px solid var(--line);
+}
+
+.method-parameters dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.method-parameters dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 670;
+  font-variant-numeric: tabular-nums;
+}
+
+.method-rotation {
+  margin: 8px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 12px);
+  background: var(--surface);
+}
+
+.method-rotation figcaption {
+  display: grid;
+  gap: 4px;
+  padding: 16px 20px;
+}
+
+.method-rotation figcaption strong {
+  font-size: 15px;
+}
+
+.method-rotation figcaption span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.method-rotation table {
+  table-layout: fixed;
+  font-size: 14px;
+  white-space: normal;
+}
+
+.method-rotation thead th,
+.method-rotation tbody th,
+.method-rotation td {
+  width: auto;
+  padding: 9px 10px;
+  text-align: center;
+}
+
+.method-rotation th:first-child {
+  width: 27%;
+  padding-left: 20px;
+  text-align: left;
+}
+
+.method-rotation tbody th {
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.method-rotation tbody tr:hover {
+  background: transparent;
+}
+
+.method-rotation tr:last-child > * {
+  border-bottom: 0;
+}
+
+.method-seat {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--wash);
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.method-seat.model-b {
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.method-seat.model-c {
+  background: var(--green);
+  color: white;
+}
+
+.method-seat.model-d {
+  border-color: var(--line);
+  background: var(--gold, var(--paper));
+  color: var(--ink);
+}
+
+.method-participate {
+  display: grid;
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+  margin-top: 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 12px);
+  background: var(--surface);
+}
+
+.method-participate > div {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 21px;
+}
+
+.method-participate h3 {
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -.02em;
+}
+
+.method-participate .actions {
+  margin-top: 5px;
+}
+
+.method-upcoming {
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.method-upcoming > a {
+  justify-self: start;
+  margin-top: 5px;
+  font-weight: 630;
+}
+
+@media (max-width: 760px) {
+  .method-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "contents" "reading";
+    row-gap: 22px;
+  }
+
+  nav.method-contents {
+    position: static;
+    padding-left: 0;
+    border: 0;
+  }
+
+  .method-contents ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 10px;
+  }
+}
+
+@media (max-width: 540px) {
+  .method-parameters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .method-parameters > div:nth-child(3) {
+    border-left: 0;
+  }
+
+  .method-parameters > div:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+
+  .method-participate {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .method-upcoming {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .method-rotation figcaption {
+    padding-inline: 14px;
+  }
+
+  .method-rotation thead th,
+  .method-rotation tbody th,
+  .method-rotation td {
+    padding-inline: 4px;
+  }
+
+  .method-rotation th:first-child {
+    padding-left: 14px;
+  }
+}

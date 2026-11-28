@@ -127,7 +127,7 @@ cat > "$scratch/Caddyfile" <<CADDY
     handle @browserHome {
         reverse_proxy $bridge:3000
     }
-    @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /arena-assets/*
+    @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /methodology /arena-assets/* /favicon.svg
     handle @api {
         reverse_proxy $bridge:3000 {
             header_up X-Arena-Client-IP {http.request.header.X-Forwarded-For}

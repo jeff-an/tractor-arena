@@ -27,6 +27,15 @@ ALTER ROLE arena_app IN DATABASE tractor_arena SET search_path = arena;
 SET LOCAL ROLE arena_owner;
 GRANT USAGE ON SCHEMA arena TO arena_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA arena TO arena_app;
+-- Benchmark archives are operator-only even when database bootstrap is rerun.
+DO $$
+BEGIN
+    IF to_regclass('arena.model_benchmarks') IS NOT NULL THEN
+        REVOKE ALL ON arena.model_benchmarks FROM arena_app;
+        GRANT SELECT (protocol, board, rounds) ON arena.model_benchmarks TO arena_app;
+    END IF;
+END
+$$;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA arena TO arena_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE arena_owner IN SCHEMA arena
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO arena_app;

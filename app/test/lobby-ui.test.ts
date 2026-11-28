@@ -27,7 +27,7 @@ test("browser views preserve private invitations and the old watch response", { 
 
   try {
     assert.deepEqual(await call("/"), { service: "Tractor Arena", api: "v1" });
-    for (const path of ["/", "/leaderboard", "/lobbies", "/lobby/" + room.roomId, "/account"]) {
+    for (const path of ["/", "/leaderboard", "/lobbies", "/lobby/" + room.roomId, "/account", "/methodology"]) {
       const html = await fetch(server.base + path, { headers: { accept: "text/html" } });
       assert.equal(html.status, 200);
       assert.match(html.headers.get("content-type")!, /text\/html/);
@@ -35,12 +35,17 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.equal(html.headers.get("referrer-policy"), "no-referrer");
       assert.match(await html.text(), /\/arena-assets\/arena.js/);
     }
-    for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css"]) {
+    for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css", "/arena-assets/leaderboard.js", "/arena-assets/methodology.js", "/favicon.svg"]) {
       const asset = await fetch(server.base + path);
       assert.equal(asset.status, 200);
       assert.ok((await asset.text()).length > 0);
     }
     await call("/arena-assets/%2e%2e%2f.env", undefined, 404);
+    assert.deepEqual(await call("/v1/models/leaderboard?mode=quick"),
+      { mode: "quick", rounds: 0, entries: [], history: [] });
+    assert.deepEqual(await call("/v1/models/leaderboard?mode=friends-full"),
+      { mode: "friends-full", rounds: 0, entries: [], history: [] });
+    await assert.rejects(pool.query("SELECT record FROM arena.model_benchmarks"), { code: "42501" });
     const shared = await call("/v1/lobbies/invite", room.invite);
     assert.equal(shared.roomId, room.roomId);
     assert.equal(shared.capacity, 5);

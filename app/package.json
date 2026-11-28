@@ -15,7 +15,8 @@
     "migrate": "node dist/src/migrate.js",
     "operator": "node dist/src/operator.js",
     "runner": "node dist/src/runner.js",
-    "full-match": "node dist/src/run-full-match.js"
+    "full-match": "node dist/src/run-full-match.js",
+    "model-benchmark": "node dist/src/run-model-benchmark.js"
   },
   "dependencies": {
     "@redis/client": "6.4.0",
