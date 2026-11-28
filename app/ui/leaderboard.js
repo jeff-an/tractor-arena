@@ -575,7 +575,7 @@ export async function leaderboard({ main, screen, request }) {
             if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind, playUnit));
           }
           content.replaceChildren(controls, ...[...panels.values()].map(({ panel }) => panel));
-          heading.textContent = "Performance frontier";
+          heading.textContent = "Frontier";
           show("cost");
         } else {
           content.replaceChildren(ratingSnapshot(entries, colors));
