@@ -1,82 +1,24 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { deal, houseMove, InvalidMove, playCards, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
-import type { Game, Seat } from "./game.js";
-import { applyMatchAction, chooseMatchAction, matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
-import type { FullMatch, MatchAction } from "./full-match.js";
+import { deal, publicView, randomSource, SEATS, seatView, shuffled } from "./game.js";
+import { matchPublicView, matchSeatView, newFullMatch } from "./full-match.js";
+import type { RoomCache } from "./redis-cache.js";
+import {
+  activeTurn, after, ArenaError, hashToken, isFull, isFullState, planAction, planTimeout, requireMember, requireRoom,
+  roomStatus, TURN_MS, turnReceipt,
+} from "./room-state.js";
+import type { Action, EventKind, Member, Receipt, Room, RoomSnapshot, TurnUpdate } from "./room-state.js";
 
 const READY_MS = 60_000;
-const TURN_MS = 60_000;
-const CHIP_MS = 30_000;
 const INVITE_DAYS = 7;
 const IP_SEAT_LIMIT = 5;
 
-export class ArenaError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
-
-type Status = "waiting" | "playing" | "finished";
-type RoomState = Game | FullMatch;
-type Room = {
-  id: string;
-  invite_expires_at: Date;
-  status: Status | `full-${Status}` | "closed";
-  version: number;
-  ready_id: string | null;
-  ready_deadline: Date | null;
-  turn_deadline: Date | null;
-  game: RoomState | null;
-  extended: boolean;
-};
-
-type Member = {
-  slot: Seat;
-  agent_id: string;
-  agent_version: string | null;
-  token_hash: string;
-  join_id_hash: string;
-  ready_id: string | null;
-  game_seat: Seat | null;
-  chips: number;
-  forfeited: boolean;
-};
-
-type Action = { submissionId: string; turnVersion: number } &
-  (MatchAction | { type: "extend" });
-type Receipt = { version: number; played?: number[] };
-type EventKind = "started" | "played" | "extended" | "timeout";
-
-export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
-const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
-const isFull = (room: Room) => room.status.startsWith("full-");
-const roomStatus = (room: Room) => room.status.replace(/^full-/, "") as Status | "closed";
-const isFullState = (game: RoomState): game is FullMatch => "active" in game;
-const activeTurn = (game: RoomState) => isFullState(game) ? game.active : game;
-
-function applyTurn(game: RoomState, action: MatchAction): { game: RoomState; played?: number[] } {
-  if (isFullState(game)) {
-    const update = applyMatchAction(game, game.active.actor, action);
-    return { game: update.match, played: update.played };
-  }
-  if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
-  return playCards(game, game.actor, action.cards);
-}
-
-function requireRoom(room: Room | undefined): Room {
-  if (!room || room.status === "closed") throw new ArenaError(404, "Room unavailable.");
-  return room;
-}
-
-function requireMember(seats: Member[], token: string): Member {
-  const member = seats.find((seat) => seat.token_hash === hashToken(token));
-  if (!member) throw new ArenaError(404, "Room unavailable.");
-  return member;
-}
-
 async function roomForUpdate(client: pg.PoolClient, id: string): Promise<Room> {
   const result = await client.query<Room>("SELECT * FROM arena.rooms WHERE id = $1 FOR UPDATE", [id]);
-  return requireRoom(result.rows[0]);
+  const room = result.rows[0];
+  requireRoom(room);
+  return room;
 }
 
 async function clock(client: pg.PoolClient): Promise<Date> {
@@ -110,7 +52,7 @@ function roster(seats: Member[], readyId: string | null) {
 }
 
 export class ArenaStore {
-  constructor(private readonly pool: pg.Pool, private readonly key: Buffer) {}
+  constructor(private readonly pool: pg.Pool, private readonly key: Buffer, private readonly cache?: RoomCache) {}
 
   private token(purpose: "view" | "seat", full: boolean, ...values: string[]): string {
     if (full) return "full_" + createHmac("sha256", this.key)
@@ -200,7 +142,7 @@ export class ArenaStore {
   }
 
   async ack(id: string, token: string, checkId: string): Promise<void> {
-    await transaction(this.pool, async (client) => {
+    const started = await transaction(this.pool, async (client): Promise<RoomSnapshot | undefined> => {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       const seat = requireMember(seats, token);
@@ -234,16 +176,30 @@ export class ArenaStore {
           seat, agentId: member.agent_id, agentVersion: member.agent_version, team: seat % 2,
         })),
       });
+      return { ...room, game, version, status: isFull(room) ? "full-playing" : "playing", ready_id: null,
+        ready_deadline: null, turn_deadline: after(now, TURN_MS),
+        seats: assignment.map((member, index) => ({ ...member, game_seat: SEATS[index],
+          ready_id: member.slot === seat.slot ? checkId : member.ready_id })).sort((a, b) => a.slot - b.slot) };
     });
+    if (started) await this.cache?.save(started);
   }
 
-  private async snapshot(id: string): Promise<Room & { seats: Member[] }> {
-    const result = await this.pool.query<Room & { seats: Member[] }>(`
+  private async snapshot(id: string): Promise<RoomSnapshot> {
+    if (this.cache) {
+      const cached = await this.cache.load(id);
+      if (cached) {
+        // Check the committed version so an older release or a missed cache write cannot serve stale state.
+        const current = await this.pool.query<{ version: number }>("SELECT version FROM arena.rooms WHERE id = $1", [id]);
+        if (current.rows[0]?.version === cached.version) return cached;
+      }
+    }
+    const result = await this.pool.query<RoomSnapshot>(`
       SELECT r.*, COALESCE((SELECT json_agg(s ORDER BY s.slot) FROM arena.seats s WHERE s.room_id = r.id), '[]') AS seats
       FROM arena.rooms r WHERE r.id = $1
     `, [id]);
     const room = result.rows[0];
     requireRoom(room);
+    await this.cache?.save(room);
     return room;
   }
 
@@ -279,7 +235,7 @@ export class ArenaStore {
   }
 
   async action(id: string, token: string, action: Action): Promise<Receipt> {
-    return transaction(this.pool, async (client) => {
+    const applied = await transaction(this.pool, async (client) => {
       const room = await roomForUpdate(client, id);
       const seats = await members(client, id);
       const seat = requireMember(seats, token);
@@ -289,74 +245,54 @@ export class ArenaStore {
       `, [id, seat.slot, action.submissionId]);
       if (found.rows[0]) {
         if (found.rows[0].request_hash !== hash) throw new ArenaError(409, "The submission ID is already in use.");
-        return found.rows[0].response;
+        return { receipt: found.rows[0].response, room: undefined };
       }
-      const now = await clock(client);
-      const active = room.game && activeTurn(room.game);
-      if (!room.game || !room.turn_deadline || room.version !== action.turnVersion || room.turn_deadline <= now ||
-          seat.game_seat !== active?.actor || seat.forfeited) throw new ArenaError(409, "This turn is inactive.");
-      const version = room.version + 1;
-      const receipt: Receipt = { version };
-      if (action.type === "extend") {
-        if (room.extended || seat.chips < 1) throw new ArenaError(409, "No time chip is available.");
-        const deadline = after(room.turn_deadline, CHIP_MS);
-        await client.query("UPDATE arena.seats SET chips = chips - 1 WHERE room_id = $1 AND slot = $2", [id, seat.slot]);
-        await client.query("UPDATE arena.rooms SET extended = true, version = $2, turn_deadline = $3 WHERE id = $1",
-          [id, version, deadline]);
-        await event(client, id, version, "extended", { actor: active?.actor, deadline });
-      } else {
-        const moved = applyTurn(room.game, action);
-        await this.savePlay(client, room, seats, now, moved.game, action, moved.played, "played");
-        if (moved.played) receipt.played = moved.played;
-      }
+      const update = planAction({ ...room, seats }, seat, action, await clock(client));
+      const receipt = turnReceipt(update);
+      await this.saveTurn(client, update);
       await client.query(`
         INSERT INTO arena.receipts (room_id, slot, submission_id, request_hash, response) VALUES ($1, $2, $3, $4, $5)
       `, [id, seat.slot, action.submissionId, hash, receipt]);
-      return receipt;
+      return { receipt, room: update.room };
     });
+    if (applied.room) await this.cache?.save(applied.room);
+    return applied.receipt;
   }
 
-  private async savePlay(
-    client: pg.PoolClient, room: Room, seats: Member[], now: Date, game: RoomState, action: MatchAction, played: number[] | undefined,
-    kind: "played" | "timeout",
-  ): Promise<void> {
-    const phase = game.result ? "finished" : "playing";
-    const status = isFullState(game) ? "full-" + phase : phase;
-    const active = activeTurn(game);
-    const deadline = game.result ? null
-      : after(now, seats.some((seat) => seat.game_seat === active.actor && seat.forfeited) ? 0 : TURN_MS);
-    const version = room.version + 1;
-    await client.query(`
-      UPDATE arena.rooms SET game = $2, version = $3, turn_deadline = $4, extended = false, status = $5 WHERE id = $1
-    `, [room.id, game, version, deadline, status]);
-    const requested = "cards" in action ? action.cards : [];
-    await event(client, room.id, version, kind, {
-      actor: room.game && activeTurn(room.game).actor, requested, played, state: game, deadline,
-      ...(isFullState(game) ? { action: action.type } : {}),
-    });
+  private async saveTurn(client: pg.PoolClient, update: TurnUpdate): Promise<void> {
+    const { room, changedSeat, kind, payload } = update;
+    if (changedSeat) {
+      await client.query("UPDATE arena.seats SET chips = $3, forfeited = $4 WHERE room_id = $1 AND slot = $2",
+        [room.id, changedSeat.slot, changedSeat.chips, changedSeat.forfeited]);
+    }
+    if (kind === "extended") {
+      await client.query("UPDATE arena.rooms SET extended = true, version = $2, turn_deadline = $3 WHERE id = $1",
+        [room.id, room.version, room.turn_deadline]);
+    } else {
+      await client.query(`
+        UPDATE arena.rooms SET game = $2, version = $3, turn_deadline = $4, extended = false, status = $5 WHERE id = $1
+      `, [room.id, room.game, room.version, room.turn_deadline, room.status]);
+    }
+    await event(client, room.id, room.version, kind, payload);
   }
 
   async handleDeadline(): Promise<boolean> {
-    return transaction(this.pool, async (client) => {
+    const updated = await transaction(this.pool, async (client) => {
       const found = await client.query<Room>(`
         SELECT * FROM arena.rooms WHERE status IN ('playing', 'full-playing') AND turn_deadline <= clock_timestamp()
         ORDER BY turn_deadline LIMIT 1 FOR UPDATE SKIP LOCKED
       `);
       const room = found.rows[0];
-      if (!room?.game) return false;
+      if (!room?.game) return undefined;
       const seats = await members(client, room.id);
-      const active = activeTurn(room.game);
-      const actor = seats.find((seat) => seat.game_seat === active.actor)!;
-      if (!actor.forfeited) {
-        await client.query("UPDATE arena.seats SET forfeited = true WHERE room_id = $1 AND slot = $2", [room.id, actor.slot]);
-        actor.forfeited = true;
-      }
-      const action: MatchAction = isFullState(room.game)
-        ? chooseMatchAction(matchSeatView(room.game, active.actor)) : { type: "play", cards: houseMove(room.game) };
-      const moved = applyTurn(room.game, action);
-      await this.savePlay(client, room, seats, await clock(client), moved.game, action, moved.played, "timeout");
-      return true;
+      const update = planTimeout({ ...room, seats }, await clock(client));
+      if (!update) return undefined;
+      await this.saveTurn(client, update);
+      return update.room;
     });
+    if (!updated) return false;
+    await this.cache?.save(updated);
+    return true;
   }
 
   async exportMatch(id: string) {

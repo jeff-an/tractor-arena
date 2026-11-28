@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { makePool } from "../src/db.js";
 import { houseMove } from "../src/game.js";
@@ -9,6 +11,14 @@ import { startLocalServer } from "./local-server.js";
 const testDb = process.env.ARENA_TEST_DATABASE_URL;
 type View = Awaited<ReturnType<ArenaStore["view"]>>;
 type Join = { roomId: string; seatToken: string; watchUrl: string };
+
+function quickMove(state: View) {
+  const game = state.game!;
+  assert.ok(!("matchResult" in game));
+  return { type: "play", turnVersion: state.turn!.version, submissionId: randomUUID(),
+    cards: houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
+      hands: [0, 1, 2, 3].map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }) };
+}
 
 test("private room starts once all agents acknowledge and survives a restart and retry", {
   skip: !testDb, timeout: 45_000,
@@ -123,6 +133,43 @@ test("private room starts once all agents acknowledge and survives a restart and
       assert.deepEqual(await request(roomPath + "/actions", { token: player.seatToken, data: lead }), updated);
     }
 
+    const redis = process.env.ARENA_TEST_REDIS_CONTAINER;
+    if (redis) {
+      assert.match(redis, /^tractor-arena-redis-test-[a-f0-9]{16}$/);
+      if (previous) {
+        await stop();
+        await start();
+      }
+      const cacheKey = "arena:snapshot:v1:" + room.roomId;
+      const env = { ...process.env, REDISCLI_AUTH: readFileSync(process.env.ARENA_REDIS_PASSWORD_FILE!, "utf8").trim() };
+      const redisCommand = (...args: string[]) => execFileSync("docker",
+        ["exec", "--env", "REDISCLI_AUTH", redis, "redis-cli", "--raw", "--user", "arena", ...args],
+        { env, encoding: "utf8", timeout: 5_000 }).trim();
+      let states = await Promise.all(participants.map(view));
+      const stale = redisCommand("GET", cacheKey);
+      assert.ok(stale.startsWith(states[0].version + "|"));
+      const index = states.findIndex((state) => state.turn);
+      const played = await request<{ version: number }>(roomPath + "/actions", { token: participants[index].seatToken,
+        data: quickMove(states[index]) });
+      assert.ok(redisCommand("GET", cacheKey).startsWith(played.version + "|"));
+      assert.equal(redisCommand("SET", cacheKey, stale), "OK");
+      states = await Promise.all(participants.map(view));
+      assert.ok(states.every(({ version }) => version === played.version));
+      assert.ok(redisCommand("GET", cacheKey).startsWith(played.version + "|"));
+
+      const next = states.findIndex((state) => state.turn);
+      const operator = participants[next];
+      execFileSync("docker", ["pause", redis], { timeout: 5_000, stdio: "ignore" });
+      try {
+        const action = quickMove(states[next]);
+        const committed = await request<{ version: number }>(roomPath + "/actions", { token: operator.seatToken, data: action });
+        assert.equal((await view(operator)).version, committed.version);
+        assert.deepEqual(await request(roomPath + "/actions", { token: operator.seatToken, data: action }), committed);
+      } finally {
+        execFileSync("docker", ["unpause", redis], { timeout: 5_000, stdio: "ignore" });
+      }
+    }
+
     // Advance the test database clock condition without waiting a full minute.
     const late = participants[(await Promise.all(participants.map(view))).findIndex((state) => state.turn)];
     await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1",
@@ -140,13 +187,7 @@ test("private room starts once all agents acknowledge and survives a restart and
         turn--;
         continue;
       }
-      const state = states[index];
-      const game = state.game!;
-      assert.ok(!("matchResult" in game));
-      const cards = houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
-        hands: [0, 1, 2, 3].map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) });
-      await request(roomPath + "/actions", { token: participants[index].seatToken,
-        data: { type: "play", cards, turnVersion: state.turn!.version, submissionId: randomUUID() } });
+      await request(roomPath + "/actions", { token: participants[index].seatToken, data: quickMove(states[index]) });
     }
     const exportData = await store.exportMatch(room.roomId);
     assert.ok(exportData.result);

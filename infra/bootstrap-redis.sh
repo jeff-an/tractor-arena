@@ -5,6 +5,8 @@ umask 077
 redis_image='redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483'
 volume_id='__REDIS_VOLUME_ID__'
 mount_dir=/var/lib/tractor-arena-redis
+socket_dir=/run/tractor-arena-redis
+client_group=tractor-redis-clients
 config_dir=/etc/tractor-arena/redis
 network=tractor-arena-private
 
@@ -58,6 +60,9 @@ password_hash=$(printf '%s' "$redis_password" | sha256sum | cut -d ' ' -f1)
 unset redis_password
 
 systemctl is-active --quiet docker
+if ! getent group "$client_group" > /dev/null; then
+  groupadd --system "$client_group"
+fi
 if ! docker network inspect "$network" > /dev/null 2>&1; then
   docker network create --internal "$network" > /dev/null
 fi
@@ -72,6 +77,8 @@ cat > "$scratch/redis.conf" <<'REDIS_CONF'
 bind 0.0.0.0
 protected-mode yes
 port 6379
+unixsocket /run/arena-redis/redis.sock
+unixsocketperm 770
 dir /data
 aclfile /etc/redis/users.acl
 save ""
@@ -93,12 +100,14 @@ RequiresMountsFor=$mount_dir
 
 [Service]
 ExecStartPre=/usr/bin/mountpoint -q $mount_dir
+ExecStartPre=/usr/bin/install -d -m 2750 -o 10001 -g $client_group $socket_dir
 ExecStartPre=-/usr/bin/docker rm --force tractor-arena-redis
 ExecStart=/usr/bin/docker run --rm --name tractor-arena-redis --pull never \\
     --network $network --network-alias redis \\
     --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --read-only \\
     --memory 384m --memory-swap 384m --log-opt max-size=10m --log-opt max-file=3 \\
     --mount type=bind,src=$mount_dir/data,dst=/data \\
+    --mount type=bind,src=$socket_dir,dst=/run/arena-redis \\
     --mount type=bind,src=$config_dir/redis.conf,dst=/etc/redis/redis.conf,readonly \\
     --mount type=bind,src=$config_dir/users.acl,dst=/etc/redis/users.acl,readonly \\
     $redis_image redis-server /etc/redis/redis.conf

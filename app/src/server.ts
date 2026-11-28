@@ -4,11 +4,14 @@ import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
-import { ArenaError, ArenaStore } from "./store.js";
+import { roomCache } from "./redis-cache.js";
+import { ArenaError } from "./room-state.js";
+import { ArenaStore } from "./store.js";
 
 const pool = makePool();
 pool.on("error", () => console.error("An idle database connection closed unexpectedly."));
-const store = new ArenaStore(pool, signingKey());
+const cache = roomCache();
+const store = new ArenaStore(pool, signingKey(), cache);
 const stop = new AbortController();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPAQUE_TOKEN = /^(?:full_)?[A-Za-z0-9_-]{43}$/;
@@ -212,7 +215,10 @@ function shutdown() {
   end.unref();
   server.close(() => {
     clearTimeout(end);
-    void deadlineLoop.then(() => pool.end());
+    void deadlineLoop.then(() => {
+      cache?.close();
+      return pool.end();
+    });
   });
 }
 process.once("SIGTERM", shutdown);

@@ -67,10 +67,20 @@ fi
 
 bridge=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
 [[ "$bridge" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+redis_setup=""
+if [[ -S /run/tractor-arena-redis/redis.sock ]] && getent group tractor-redis-clients > /dev/null; then
+  redis_setup=$(cat <<'SYSTEMD_REDIS'
+Environment=ARENA_REDIS_SOCKET=/run/tractor-arena-redis/redis.sock
+Environment=ARENA_REDIS_PASSWORD_FILE=%d/redis-password
+LoadCredential=redis-password:/var/lib/tractor-arena-redis/password
+SupplementaryGroups=tractor-redis-clients
+SYSTEMD_REDIS
+  )
+fi
 cat > "$scratch/tractor-arena-app.service" <<SYSTEMD
 [Unit]
 Description=Tractor Arena headless API
-After=network-online.target docker.service
+After=network-online.target docker.service tractor-arena-redis.service
 Requires=docker.service
 RequiresMountsFor=/var/lib/tractor-arena-redis
 
@@ -90,6 +100,7 @@ Environment=DATABASE_URL_FILE=%d/database-url
 Environment=ARENA_SIGNING_KEY_FILE=%d/signing-key
 LoadCredential=database-url:$config/database-url
 LoadCredential=signing-key:$signing_key
+$redis_setup
 ExecStart=$node_bin $root/current/app/dist/src/server.js
 Restart=on-failure
 RestartSec=2

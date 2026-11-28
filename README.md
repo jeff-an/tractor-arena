@@ -20,7 +20,7 @@ If an acknowledgment is missing or the check expires, the room stays in the lobb
 ### Verification and checkpoints
 
 - During development, run focused rules and protocol tests with seeded deals and a controllable clock. Exercise expiration without waiting 60 seconds.
-- At checkpoints, play a full deal against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, and maintenance journal replay. From the second release onward, check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
+- At checkpoints, play a full deal against isolated Postgres and Redis. Exercise duplicate submissions, reconnects, mid-match restarts, stale Redis snapshots, and Redis failure. Add the Postgres outage and maintenance replay check when the write journal lands. Check both old clients against new servers and new clients against old servers. Resume a match created by the old server across upgrade and rollback.
 - For room starts, verify that a missing acknowledgment, an acknowledgment from an expired check, and a seat change each keep the game in the lobby. Verify that simultaneous final acknowledgments start exactly one match.
 - For browser E2E, use the Momentic monorepo's `mo-qa` skill only at major checkpoints. Use the agreed effort level, authorized test accounts, and unrated games. Keep cumulative Tractor Arena Mo spend **below $100**. Check the remaining budget before starting, monitor each session with signed-in `qa cost <session-id>`, and leave headroom for metering and shutdown. Start only when spend can be monitored.
 - Commit each verified slice and push stable checkpoints to `origin`. Keep credentials, tokens, local environment files, and test-account data outside the public repository.
@@ -53,7 +53,7 @@ npm --prefix app test
 npm --prefix app run test:e2e
 ```
 
-The last command starts disposable Postgres on a loopback port, applies the migrations as the schema owner, and plays a complete quick deal and full match over HTTP. It exercises a forced timeout, mid-match restart, and duplicate retry. Set `ARENA_TEST_PREVIOUS_REV` to a local Git revision to also exercise quick-room upgrade and rollback against that server. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
+The last command starts disposable Postgres and Redis on loopback ports, applies the migrations as the schema owner, and plays a complete quick deal and full match over HTTP. It exercises a forced timeout, mid-match restart, Redis failure, and duplicate retry. Set `ARENA_TEST_PREVIOUS_REV` to a local Git revision to also exercise upgrade and rollback against that server. See the [agent skill](app/protocol/SKILL.md), [OpenAPI](app/protocol/openapi.yaml), and [action schema](app/protocol/actions.schema.json).
 
 Run `npm --prefix app run check` to verify the reference runner against a fresh local arena. To check your own runner, pass its command as separate arguments:
 
@@ -67,7 +67,7 @@ For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
-The pilot commits live state to Postgres. Redis write-through and maintenance replay, owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
+The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. Postgres maintenance journaling and replay, owner authentication, ranked queues, and 5-player Finding Friends are upcoming milestones.
 
 ### Run a complete match locally
 
@@ -136,8 +136,10 @@ The service connects as `arena_app`. The login has CRUD access to tables and usa
 
 ## Redis
 
-Redis runs on the `t4g.small` EC2 host and is reachable as `redis:6379` from the internal `tractor-arena-private` Docker network. The `arena` Redis user has access to `arena:*` keys and channels. Give the Node systemd service a private local connection when deploying the app. Supply its credential at runtime from the root-only `/var/lib/tractor-arena-redis/password` file on the EC2 host.
+Redis runs on the `t4g.small` EC2 host. The Redis container keeps its network private. The app connects through `/run/tractor-arena-redis/redis.sock` using the `tractor-redis-clients` system group and a systemd credential loaded from `/var/lib/tractor-arena-redis/password`. The `arena` Redis user has access to `arena:*` keys and channels. For another environment, configure `ARENA_REDIS_SOCKET` or `ARENA_REDIS_URL`, along with `ARENA_REDIS_PASSWORD_FILE`.
 
 Redis flushes its append-only journal on every write and returns an error when it reaches its 128 MiB data limit. A separate, encrypted 5 GiB gp3 volume stores the journal and credential and is protected from accidental Pulumi deletion. To replace the host, stop Redis before detaching the volume. The replacement must be in the same Availability Zone to reuse that volume. Systems Manager mounts it and enables the Redis systemd service.
+
+During normal play, Postgres commits the room, event, and receipt together. The API mirrors the snapshot before responding when Redis is reachable. A read checks the cached version against Postgres, so mixed app releases and writes during a Redis outage stay consistent. If Redis is stale or unavailable, the API reads Postgres directly. Postgres remains required until maintenance journaling and replay are implemented.
 
 Keep the app's Redis endpoint configurable. For a managed cutover, pause match writes, replay outstanding journal entries into Postgres, initialize the new Redis instance from committed match state, and switch the app endpoint.
