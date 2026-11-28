@@ -16,6 +16,7 @@ export type MatchEvent = {
     requested?: number[];
     played?: number[];
     friend?: { face: string; occurrence: 1 | 2 };
+    deadline?: string | null;
   };
 };
 

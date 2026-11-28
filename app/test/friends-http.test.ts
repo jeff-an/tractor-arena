@@ -138,6 +138,14 @@ test("five agents acknowledge readiness and play Finding Friends across Redis re
     assert.equal(exported.events.filter(({ kind }) => kind === "started").length, 1);
     assert.equal(exported.events.filter(({ payload }) => payload.action === "call-friend").length, 1);
     assert.ok(exported.result && "placements" in exported.result && exported.result.placements.length === 5);
+    let foundCall = false;
+    for await (const record of store.exportDecisions(room.roomId)) {
+      if (record.kind !== "decision" || record.action.type !== "call-friend") continue;
+      assert.deepEqual(JSON.parse(JSON.stringify(record.observation.game)), called.game);
+      assert.deepEqual(record.action, { type: "call-friend", face: call.face, occurrence: call.occurrence });
+      foundCall = true;
+    }
+    assert.ok(foundCall);
     const replay = await request<Awaited<ReturnType<ArenaStore["replay"]>>>(watching.replace("/watch?", "/replay?") + "&limit=3");
     const named = replay.events[2];
     assert.ok("action" in named && named.action === "call-friend" && "friend" in named);

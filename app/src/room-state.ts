@@ -3,7 +3,7 @@ import { applyFriendsAction, chooseFriendsAction, FRIENDS_FULL, FRIENDS_QUICK, F
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView } from "./full-match.js";
 import type { FullMatch } from "./full-match.js";
-import { FULL_RULESET, houseMove, InvalidMove, playCards, SEATS } from "./game.js";
+import { FULL_RULESET, houseMove, InvalidMove, playCards, seatView, SEATS } from "./game.js";
 import type { Game, TableSeat } from "./game.js";
 
 export const TURN_MS = 60_000;
@@ -71,10 +71,17 @@ export const modeOf = (room: Room): RoomMode => {
   return status.startsWith("full-") ? "full" : "quick";
 };
 export const tableSeats = (mode: RoomMode) => mode.startsWith("friends") ? FRIENDS_SEATS : SEATS;
+export const initialChips = (mode: RoomMode) => mode.endsWith("full") ? 3 : 1;
 export const roomStatus = (room: Room) => room.status.slice((isRanked(room) ? 7 : 0) + roomPrefixes[modeOf(room)].length) as Status | "closed";
 export const isFriendsState = (game: RoomState): game is FriendsMatch => game.ruleset === FRIENDS_FULL || game.ruleset === FRIENDS_QUICK;
 export const isFullState = (game: RoomState): game is FullMatch => "active" in game && game.ruleset === FULL_RULESET;
 export const activeTurn = (game: RoomState) => "active" in game ? game.active : game;
+
+export function gameSeatView(game: RoomState, seat: TableSeat) {
+  if (isFriendsState(game)) return friendsSeatView(game, seat);
+  if (seat === 4) throw new Error("Unexpected fifth seat in a four-player room.");
+  return isFullState(game) ? matchSeatView(game, seat) : seatView(game, seat);
+}
 
 export function requireRoom<T extends Room>(room: T | undefined): asserts room is T {
   if (!room || room.status === "closed") throw new ArenaError(404, "Room unavailable.");

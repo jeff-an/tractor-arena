@@ -4,9 +4,9 @@ import { authenticatedAgent } from "./accounts.js";
 import { capabilityForMode, capabilityFromToken, capabilityOf, roomToken } from "./capabilities.js";
 import type { RoomCapability } from "./capabilities.js";
 import { transaction } from "./db.js";
-import { deal, randomSource, seatView, shuffled } from "./game.js";
-import { friendsSeatView, newFriendsMatch } from "./finding-friends.js";
-import { matchSeatView, newFullMatch } from "./full-match.js";
+import { deal, randomSource, shuffled } from "./game.js";
+import { newFriendsMatch } from "./finding-friends.js";
+import { newFullMatch } from "./full-match.js";
 import { replayEvents, spectatorGame } from "./replay.js";
 import type { MatchEvent } from "./replay.js";
 import { roomDates } from "./redis-cache.js";
@@ -15,18 +15,13 @@ import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-
 import { clock, closeLobby, event, lockLobbyIp, requireSeatCapacity, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, hashToken, isFriendsState, isFullState, isRanked, modeOf, planAction, planTimeout, PLAYING_STATUSES,
+  activeTurn, after, ArenaError, gameSeatView, hashToken, initialChips, isRanked, modeOf, planAction, planTimeout, PLAYING_STATUSES,
   READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, TURN_MS, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
 import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
+import { decisionRecords } from "./training.js";
 
 const INVITE_DAYS = 7;
-
-function gameSeatView(game: NonNullable<Room["game"]>, seat: NonNullable<Member["game_seat"]>) {
-  if (isFriendsState(game)) return friendsSeatView(game, seat);
-  if (seat === 4) throw new Error("Unexpected fifth seat in a four-player room.");
-  return isFullState(game) ? matchSeatView(game, seat) : seatView(game, seat);
-}
 
 async function roomForUpdate(client: pg.PoolClient, id: string): Promise<Room> {
   const result = await client.query<Room>("SELECT * FROM arena.rooms WHERE id = $1 FOR UPDATE", [id]);
@@ -133,7 +128,7 @@ export class ArenaStore {
         INSERT INTO arena.seats
           (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips, registered_agent_id)
         VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8, $9)
-      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, mode.endsWith("full") ? 3 : 1, accountAgent]);
+      `, [room.id, slot, input.agentId, input.agentVersion, joinHash, hashToken(seatToken), ip, initialChips(mode), accountAgent]);
       if (seats.length + 1 === table.length) await openCheck(client, room.id, now);
       else await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [room.id]);
       return { roomId: room.id, seatToken, watchToken: roomToken(this.key, "view", kind, room.id) };
@@ -362,5 +357,22 @@ export class ArenaStore {
       SELECT version, recorded_at, kind, payload FROM arena.match_events WHERE room_id = $1 ORDER BY version
     `, [id]);
     return { schemaVersion: 1, roomId: id, ruleset: room.game?.ruleset, result: room.game?.result, events: records.rows };
+  }
+
+  async *exportDecisions(id: string) {
+    const room = await this.postgresSnapshot(id);
+    if (roomStatus(room) !== "finished") throw new ArenaError(409, "The match must be finished.");
+    yield* decisionRecords(room, this.archivedTurns(room));
+  }
+
+  private async *archivedTurns(room: Room) {
+    let cursor = 0;
+    while (cursor < room.version) {
+      const { rows } = await this.pool.query<MatchEvent>(`SELECT version, recorded_at, kind, payload FROM arena.match_events
+        WHERE room_id = $1 AND version > $2 AND version <= $3 ORDER BY version LIMIT 64`, [room.id, cursor, room.version]);
+      if (!rows.length) return;
+      yield* rows;
+      cursor = rows.at(-1)!.version;
+    }
   }
 }

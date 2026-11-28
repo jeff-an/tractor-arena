@@ -6,7 +6,7 @@ import { transaction } from "./db.js";
 import { unavailableDuringMaintenance } from "./maintenance-journal.js";
 import { finishes, ratingChanges, START_RATING } from "./rating.js";
 import { clock, closeLobby, lockLobbyIp, requireSeatCapacity, snapshotColumns } from "./room-postgres.js";
-import { after, ArenaError, hashToken, modeOf, READY_MS, statusFor, tableSeats } from "./room-state.js";
+import { after, ArenaError, hashToken, initialChips, modeOf, READY_MS, statusFor, tableSeats } from "./room-state.js";
 import type { RoomMode, RoomSnapshot } from "./room-state.js";
 
 const QUEUE_MS = 10 * 60_000;
@@ -92,7 +92,7 @@ export class RankedArena {
       await client.query(`INSERT INTO arena.seats
           (room_id, slot, agent_id, agent_version, join_id_hash, token_hash, origin_ip, chips, registered_agent_id)
         VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8, $9)`, [room, table[index], participant.agent_id, participant.agent_version,
-        hashToken(participant.id), hashToken(token), participant.origin_ip, mode.endsWith("full") ? 3 : 1, participant.registered_agent_id]);
+        hashToken(participant.id), hashToken(token), participant.origin_ip, initialChips(mode), participant.registered_agent_id]);
     }
     await client.query("UPDATE arena.ranked_queue SET room_id = $1 WHERE id = ANY($2::uuid[])", [room, selected]);
   }

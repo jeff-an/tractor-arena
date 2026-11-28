@@ -131,6 +131,23 @@ test("four HTTP agents finish a full match after reconnecting to a restarted ser
     assert.equal(archived.events.filter(({ kind }) => kind === "played").length, actions);
     assert.ok(archived.events.some(({ payload }) => payload.action === "declare"));
     assert.ok(archived.events.every(({ kind }) => kind !== "timeout"));
+    let decisions = 0;
+    let labeled = false;
+    for await (const record of store.exportDecisions(room.roomId)) {
+      if (record.kind === "decision") {
+        if (decisions === 0) {
+          assert.deepEqual(record.action, { type: "extend" });
+          assert.deepEqual(JSON.parse(JSON.stringify(record.observation.game)), initial.game);
+          assert.equal(record.observation.chips, 3);
+        }
+        decisions++;
+      } else if (record.kind === "result") {
+        assert.deepEqual(record.result, visible.game.matchResult);
+        labeled = true;
+      }
+    }
+    assert.equal(decisions, actions + 1);
+    assert.ok(labeled);
     const firstCompleted = archived.events.find(({ payload }) => payload.state?.deals?.length === 1);
     const replayUrl = watching.replace("/watch?", "/replay?");
     const { events } = await request<Awaited<ReturnType<ArenaStore["replay"]>>>(

@@ -96,6 +96,7 @@ test("private room starts once all agents acknowledge and survives a restart and
 
     const active = await Promise.all(participants.map(view));
     assert.ok(active.every((v) => v.status === "playing" && v.game!.hand.length >= 25));
+    await assert.rejects(store.exportDecisions(room.roomId).next(), { status: 409 });
     const watcher = await request<{ game: Record<string, unknown> }>(first.watchUrl);
     assert.ok(!("hand" in watcher.game) && !("hands" in watcher.game) && !("seed" in watcher.game));
     await request(roomPath + "/watch", { status: 404 });
@@ -207,6 +208,35 @@ test("private room starts once all agents acknowledge and survives a restart and
     assert.ok(exportData.events.some((event) => event.kind === "timeout"));
     assert.ok(!JSON.stringify(exportData).includes(first.seatToken));
     assert.ok(!JSON.stringify(exportData).includes(room.invite));
+    const training = execFileSync(process.execPath, ["dist/src/operator.js", "export-decisions", room.roomId], {
+      encoding: "utf8", maxBuffer: 2_000_000, timeout: 5000,
+      env: { ...process.env, ARENA_SIGNING_KEY_FILE: "", ARENA_SIGNING_KEY: key.toString("hex") },
+    });
+    type TrainingRow = Awaited<ReturnType<ArenaStore["exportDecisions"]> extends AsyncIterable<infer Row> ? Row : never>;
+    const [header, ...records] = training.trimEnd().split("\n").map((line) => JSON.parse(line) as TrainingRow);
+    assert.equal(header.kind, "match");
+    assert.equal(header.schemaVersion, 1);
+    const result = records.pop();
+    assert.equal(result?.kind, "result");
+    assert.deepEqual(result.result, exportData.result);
+    assert.deepEqual(result.forfeitedSeats, [afterTimeout.game!.seat]);
+    const turns = exportData.events.filter(({ kind }) => kind !== "started");
+    assert.ok(turns.length > 64);
+    assert.deepEqual(records.map(({ version }) => version), turns.map(({ version }) => version));
+    const [timeChip, buried] = records;
+    assert.equal(timeChip.kind, "decision");
+    assert.equal(buried.kind, "decision");
+    assert.deepEqual(timeChip.action, { type: "extend" });
+    assert.deepEqual(timeChip.observation.turn, startTurn);
+    assert.deepEqual(buried.observation.game, dealerState.game);
+    assert.deepEqual(buried.observation.turn, dealerState.turn);
+    assert.equal(buried.observation.chips, 0);
+    assert.deepEqual(buried.action, { type: "play", cards: [...original.cards].sort((a, b) => a - b) });
+    assert.deepEqual(buried.played, (receipt as { played: number[] }).played);
+    const house = records.filter((line) => line.kind === "decision" && line.source === "house");
+    assert.deepEqual(house.map(({ version }) => version), turns.filter(({ kind }) => kind === "timeout").map(({ version }) => version));
+    for (const key of ["hands", "kitty", "seed", "deck", "origin_ip", "token_hash"]) assert.ok(!training.includes('"' + key + '":'));
+    assert.ok(!training.includes(room.invite) && !training.includes(dealer.seatToken));
     if (previous && !redis) {
       await stop();
       await start();

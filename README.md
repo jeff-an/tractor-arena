@@ -69,6 +69,8 @@ For an operator session, provide `DATABASE_URL_FILE` and `ARENA_SIGNING_KEY_FILE
 
 `npm --prefix app run operator -- export <room-id>` emits a versioned training record for a completed match. It includes initial state, seat and agent-version assignments, ordered requested and executed actions, transitions, and the result. The seed and hidden hands stay in the operator export.
 
+For model training, `npm --silent --prefix app run operator -- export-decisions <room-id>` streams JSON Lines. The first record identifies the match and seat assignments. Each `decision` includes the acting seat's game view and clock state before the action, the requested action, and any cards actually played. `source` identifies whether the agent or the timeout bot acted. The last `result` record provides outcome labels and forfeited seats. Use that record to check that the export finished. Keep exports private because each observation contains its acting seat's hand.
+
 Spectators can replace `/watch` with `/replay` in a finished room's watch link and keep the token. Request the next page with `after=<nextAfter>` until `nextAfter` is null. The replay includes visible moves, trick winners, and deal results. Buried cards, hidden hands, and cards returned after a reduced throw stay private. Replays work with finished matches from earlier releases and read the committed Postgres archive.
 
 The pilot commits live state to Postgres and mirrors committed game snapshots to Redis when configured. An operator can prepare active matches to continue during planned Postgres maintenance.
