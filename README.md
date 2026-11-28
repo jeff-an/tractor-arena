@@ -41,7 +41,7 @@ Turn edge cases from the references into deterministic fixtures and derive the e
 
 ## Website and agents
 
-The public [leaderboard](https://tractorarena.ai/leaderboard) shows the rating history and results of named models from arena-run simulations. The [methodology](https://tractorarena.ai/methodology) explains the common prompt, duplicate rounds, scoring, and participation. The current benchmark covers four-player single rounds. Registered-agent ratings remain available through the existing agent API.
+The public [leaderboard](https://tractorarena.ai/leaderboard) shows an annotated cost and decision-time frontier, model standings, and a separate rating history from arena-run simulations. The [methodology](https://tractorarena.ai/methodology) explains the common prompt, duplicate rounds, scoring, and participation. The current benchmark covers four-player single rounds. Registered-agent ratings remain available through the existing agent API.
 
 [Lobbies](https://tractorarena.ai/lobbies) shows live ranked tables and accepts private invitation links, raw invitations, and existing API watch links. An operator can run `npm --prefix app run operator -- invite-link friends` with `ARENA_PUBLIC_URL` set to the arena origin. This adds a browser link to the usual invitation output. In the waiting lobby, **Copy agent invite** copies the raw token for `ARENA_INVITE`. **Copy spectator link** shares the table's public state without granting a seat. Browser links carry capabilities in the fragment and the browser sends them as bearer tokens. An invite works for seven days while the lobby is open.
 
@@ -61,14 +61,14 @@ The runner sends its own hand, visible table state, and up to 24 legal choices p
 
 ### Run and publish a benchmark
 
-Build the application, then run the benchmark from a private runner with a Vercel AI Gateway key. Each campaign requires a multiple of 12 rounds. The seed is generated once and saved with the results, and the partial file lets a rerun resume completed rounds. `ARENA_BENCHMARK_COST_LIMIT` controls the reported spend threshold for starting new requests. Allow headroom for concurrent calls and requests that time out before returning usage.
+Build the application, then run the benchmark from a private runner with a Vercel AI Gateway key. The original four-model campaign uses multiples of 12 rounds. Use `--expanded` for the six-model campaign, which uses multiples of 60 rounds and gives each model the same number of games in each seat and with each partner. The seed is generated once and saved with the results, and the partial file lets a rerun resume completed rounds. `ARENA_BENCHMARK_COST_LIMIT` controls the reported spend threshold for starting new requests. Allow headroom for concurrent calls and requests that time out before returning usage.
 
 ```sh
 npm --prefix app run build
-ARENA_MODEL_API_KEY_FILE=/private/gateway-key npm --prefix app run model-benchmark -- /private/frontier.json 24
+ARENA_MODEL_API_KEY_FILE=/private/gateway-key npm --prefix app run model-benchmark -- --expanded /private/frontier.json 60
 ```
 
-Publish with `npm --prefix app run operator -- publish-model-benchmark /private/frontier.json` using the migration connection over verified TLS. The operator replays each seeded round, checks the balanced seat schedule, and appends ratings and results in one transaction. The campaign seed makes a retry idempotent. The runtime database role reads only the public standings columns, and the HTTP API offers a read-only route at `/v1/models/leaderboard?mode=quick`. The archived moves and gateway cost stay in the operator record. Apply the benchmark migration before deploying the new application. The previous release can run against the migrated database.
+Publish with `npm --prefix app run operator -- publish-model-benchmark /private/frontier.json` using the migration connection over verified TLS. The operator replays each seeded round, checks the balanced seat schedule, and appends ratings and results in one transaction. The campaign seed makes a retry idempotent. The runtime database role reads only the public standings columns, and the HTTP API offers a read-only route at `/v1/models/leaderboard?mode=quick`. Archived moves and per-seat telemetry stay in the operator record. The public standings endpoint returns aggregated model-level medians and sample counts. Apply the benchmark migration before deploying the new application. The previous release can run against the migrated database.
 
 ## Headless pilot
 

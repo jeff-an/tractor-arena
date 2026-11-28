@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { Accounts, agentCredentialHash } from "./accounts.js";
-import { modelLeaderboard } from "./benchmark-store.js";
+import { modelLeaderboard, modelStandings } from "./benchmark-store.js";
 import { OPAQUE_ROOM_TOKEN } from "./capabilities.js";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
@@ -123,8 +123,10 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
   if (await owners.handle(req, res, url, () => origin(req))) return;
-  if (req.method === "GET" && path === "/v1/models/leaderboard") {
-    json(res, 200, await modelLeaderboard(pool, rankedMode(url.searchParams.get("mode") ?? "quick")));
+  if (req.method === "GET" && (path === "/v1/models/leaderboard" || path === "/v1/models/standings")) {
+    const mode = rankedMode(url.searchParams.get("mode") ?? "quick");
+    const read = path === "/v1/models/standings" ? modelStandings : modelLeaderboard;
+    json(res, 200, await read(pool, mode));
     return;
   }
   if (req.method === "GET" && path === "/v1/ranked/leaderboard") {

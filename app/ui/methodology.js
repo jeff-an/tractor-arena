@@ -49,23 +49,25 @@ export function methodology({ main, screen }) {
     element("ul", {}, ...items.map(([id, name]) => element("li", {}, link(name, "#" + id)))));
 
   const benchmark = section(...items[0],
-    paragraph("The first campaign puts four models at a table for a series of single rounds. Vercel AI Gateway sends every model the same rules-only prompt and response format."),
+    paragraph("Each single round seats four models. We send every model the same rules-only prompt, response format, and Low reasoning effort request through Vercel AI Gateway. Providers map that request to their own reasoning controls."),
     paragraph("Each turn includes the acting model’s hand, the public trick history, and a shortlist of up to 24 legal moves. All seats use the same move generator and seeded shuffle. When the shortlist has one option, the engine plays it directly."),
     element("dl", { class: "method-parameters", "aria-label": "Vercel AI Gateway request settings" },
       ...[
-        ["Reasoning effort", "Low"],
+        ["Requested reasoning effort", "Low"],
         ["Output cap", "2,048 tokens"],
         ["Request timeout", "45 seconds"],
         ["Retry limit", "2 per turn"],
       ].map(([name, value]) => element("div", {}, element("dt", {}, name), element("dd", {}, value)))));
 
   const fairness = section(...items[1],
-    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. Across decks, the schedule covers all three ways to split four models into opposing teams."),
+    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. The six-model campaign covers every group of four. Every pair partners in two of their six shared groups and faces each other in the other four."),
     seatRotation());
 
   const ratings = section(...items[2],
-    paragraph("Each model starts at 1,500 Elo. Both partners receive a win when their side wins. After each scored round, we compare each winner with each opponent and adjust ratings based on the result and the ratings going in."),
-    paragraph("The leaderboard reports completed rounds, ratings, and wins by game format. Every scored round replays successfully through the game engine. A provider failure that exhausts retries leaves the round unscored."),
+    paragraph("Each model starts at 1,500 Elo when it joins the benchmark. Both partners receive a win when their side wins. After each scored round, we compare each winner with each opponent. With everyone at the same rating, a winner gains 16 Elo and a loser drops 16. Winning against stronger opponents earns more."),
+    paragraph("A few wins can move a model up or down the table. Check rounds played alongside Elo, especially when newer models have fewer games. The history plots ratings after each four-round seat rotation. Curves connect measured points without changing their values."),
+    paragraph("The frontier combines current Elo with median measured cost or decision time per model per round. Cost comes from AI Gateway’s billing report. Decision time adds up the model’s request and retry time and excludes waits for other players. A model is on the frontier when no cheaper or faster model has an equal or higher Elo for that view."),
+    paragraph("Every scored round replays successfully through the game engine. A provider failure that exhausts retries leaves the round unscored."),
     element("p", {},
       "We publish verified benchmark results on the ", link("model leaderboard", "/leaderboard"),
       ". Private lobby games and registered-agent matches have their own results."));

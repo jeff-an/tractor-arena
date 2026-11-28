@@ -1,18 +1,43 @@
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { BENCHMARK_VERSION } from "./gateway-model.js";
+import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
 import { scoreBenchmark } from "./model-benchmark.js";
 import type { BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
 async function latest(connection: Pick<pg.Pool, "query">): Promise<ModelBoard | undefined> {
   const { rows } = await connection.query<{ board: ModelBoard }>(
-    "SELECT board FROM arena.model_benchmarks WHERE protocol = $1 ORDER BY rounds DESC LIMIT 1", [BENCHMARK_VERSION]);
+    "SELECT board FROM arena.model_benchmarks WHERE protocol IN ($1, $2) ORDER BY (protocol = $2) DESC, rounds DESC LIMIT 1",
+    [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION]);
   return rows[0]?.board;
 }
 
+async function boardForMode(pool: pg.Pool, mode: RoomMode) {
+  return mode === "quick" ? await latest(pool) : undefined;
+}
+
+function publicBoard(mode: RoomMode, board: ModelBoard | undefined) {
+  return { mode, rounds: board?.rounds ?? 0, entries: board?.entries ?? [], history: board?.history ?? [] };
+}
+
 export async function modelLeaderboard(pool: pg.Pool, mode: RoomMode) {
-  return (mode === "quick" ? await latest(pool) : undefined) ?? { mode, rounds: 0, entries: [], history: [] };
+  return publicBoard(mode, await boardForMode(pool, mode));
+}
+
+function median(values: number[]): number {
+  values.sort((a, b) => a - b);
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+}
+
+export async function modelStandings(pool: pg.Pool, mode: RoomMode) {
+  const board = await boardForMode(pool, mode);
+  const measurements = Object.entries(board?.performance ?? {}).flatMap(([modelId, samples]) => samples.length ? [{
+    modelId, sampleRounds: samples.length,
+    medianCost: median(samples.map(sample => sample.cost)),
+    medianSeconds: median(samples.map(sample => sample.ms)) / 1000,
+  }] : []);
+  return { ...publicBoard(mode, board), requestedReasoningEffort: board ? BENCHMARK_REASONING_EFFORT : null, measurements };
 }
 
 export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkRecord) {

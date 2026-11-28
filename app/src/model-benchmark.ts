@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { cardFace, deal, houseMove, playCards, randomSource, SEATS, seatView, shuffled } from "./game.js";
 import type { Game } from "./game.js";
 import { modelOptions } from "./model-agent.js";
-import { BENCHMARK_MODELS, BENCHMARK_VERSION } from "./gateway-model.js";
+import { BENCHMARK_MODELS, BENCHMARK_VERSION, EXPANDED_BENCHMARK_MODELS, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
 import { ratingChanges, START_RATING } from "./rating.js";
+
+type PerformanceSample = { cost: number; ms: number };
 
 export type BenchmarkRound = {
   seed: string;
@@ -12,16 +14,54 @@ export type BenchmarkRound = {
   decisions: number[];
   retries: number;
   cost: number;
+  measurements?: (PerformanceSample | null)[];
 };
 export type BenchmarkRecord = { protocol: string; seed: string; rounds: BenchmarkRound[] };
 
-export function schedule(seed: string, blocks: number) {
+export function validCampaign(protocol: string, rounds: number): boolean {
+  const blockSize = protocol === BENCHMARK_VERSION ? 12 : protocol === EXPANDED_BENCHMARK_VERSION ? 60 : 0;
+  return blockSize > 0 && Number.isSafeInteger(rounds) && rounds >= blockSize && rounds <= 144 && rounds % blockSize === 0;
+}
+
+const arrangements = <T>([a, b, c, d]: T[]) => [[a, b, c, d], [a, c, b, d], [a, b, d, c]];
+
+function expandedMatchups(models: string[], next: (size: number) => number): string[][] {
+  // Every group of four plays four rotations. Each pair partners in two
+  // groups and opposes each other in the other four shared groups.
+  const groups = models.flatMap((one, a) => models.slice(a + 1).flatMap((two, offset) => {
+    const b = a + 1 + offset;
+    return models.slice(b + 1).flatMap((three, offset) =>
+      models.slice(b + 2 + offset).map(four => [one, two, three, four]));
+  }));
+  const candidates = shuffled(groups, next).map(group => shuffled(arrangements(group), next));
+  const count = new Map<string, number>();
+  const pair = (one: string, two: string) => [one, two].sort().join("|");
+  const schedule: string[][] = [];
+  function choose(block: number): boolean {
+    if (block === candidates.length) return true;
+    for (const lineup of candidates[block]) {
+      const pairs = [pair(lineup[0], lineup[2]), pair(lineup[1], lineup[3])];
+      if (pairs.some(key => (count.get(key) ?? 0) >= 2)) continue;
+      for (const key of pairs) count.set(key, (count.get(key) ?? 0) + 1);
+      schedule.push(lineup);
+      if (choose(block + 1)) return true;
+      schedule.pop();
+      for (const key of pairs) count.set(key, count.get(key)! - 1);
+    }
+    return false;
+  }
+  if (!choose(0)) throw new Error("Could not schedule balanced partnerships.");
+  return schedule;
+}
+
+export function schedule(seed: string, blocks: number, protocol = BENCHMARK_VERSION) {
   const next = randomSource(seed + ":initial-order");
-  const [a, b, c, d] = shuffled(BENCHMARK_MODELS.map(model => model.id), next);
-  const matchups = [[a, b, c, d], [a, c, b, d], [a, b, d, c]];
+  const catalogue = protocol === EXPANDED_BENCHMARK_VERSION ? EXPANDED_BENCHMARK_MODELS : BENCHMARK_MODELS;
+  const models = shuffled(catalogue.map(model => model.id), next);
+  const matchups = protocol === EXPANDED_BENCHMARK_VERSION ? expandedMatchups(models, next) : arrangements(models);
   return Array.from({ length: blocks }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":deck:" + block).digest("hex");
-    const seats = matchups[block % 3];
+    const seats = matchups[block % matchups.length];
     return SEATS.map(rotation => ({ seed: deck, models: SEATS.map(seat => seats[(seat + rotation) % 4]) }));
   }).flat();
 }
@@ -47,24 +87,34 @@ export type ModelBoard = {
   rounds: number;
   entries: { modelId: string; name: string; lab: string; rating: number; matches: number; wins: number; rank: number }[];
   history: { round: number; ratings: Record<string, number> }[];
+  performance?: Record<string, PerformanceSample[]>;
 };
 
 export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): ModelBoard & { cost: number } {
-  if (!record || record.protocol !== BENCHMARK_VERSION || !/^[a-f0-9]{64}$/.test(record.seed) ||
-      !Array.isArray(record.rounds) || record.rounds.length < 12 || record.rounds.length > 144 || record.rounds.length % 12 !== 0) {
+  if (!record || !/^[a-f0-9]{64}$/.test(record.seed) ||
+      !Array.isArray(record.rounds) || !validCampaign(record.protocol, record.rounds.length)) {
     throw new Error("Expected complete balanced blocks for the current benchmark protocol.");
   }
-  const expected = schedule(record.seed, record.rounds.length / 4);
-  const ratings = new Map<string, number>(BENCHMARK_MODELS.map(model => [model.id, START_RATING]));
+  const expected = schedule(record.seed, record.rounds.length / 4, record.protocol);
+  const catalogue = record.protocol === EXPANDED_BENCHMARK_VERSION ? EXPANDED_BENCHMARK_MODELS : BENCHMARK_MODELS;
+  const ratings = new Map<string, number>();
   const wins = new Map<string, number>();
+  const matches = new Map<string, number>();
   for (const entry of previous?.entries ?? []) {
     ratings.set(entry.modelId, Math.round(entry.rating * 100));
     wins.set(entry.modelId, entry.wins);
+    matches.set(entry.modelId, entry.matches);
   }
   const roundsBefore = previous?.rounds ?? 0;
   let cost = 0;
+  const performance = new Map(Object.entries(previous?.performance ?? {}).map(([id, samples]) => [id, [...samples]]));
   const point = (round: number) => ({ round, ratings: Object.fromEntries([...ratings].map(([id, rating]) => [id, rating / 100])) });
-  const history = previous ? [...previous.history] : [point(0)];
+  if (previous?.entries.some(entry => !catalogue.some(model => model.id === entry.modelId))) {
+    throw new Error("Campaign protocol does not contain the existing field.");
+  }
+  const history = previous ? [...previous.history] : [{
+    round: 0, ratings: Object.fromEntries(catalogue.map(model => [model.id, START_RATING / 100])),
+  }];
   for (const [index, round] of record.rounds.entries()) {
     const pair = expected[index];
     if (!round || round.seed !== pair.seed || JSON.stringify(round.models) !== JSON.stringify(pair.models) ||
@@ -89,13 +139,30 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
     for (const { id, place, after } of ratingChanges(players, ratings)) {
       ratings.set(id, after);
       wins.set(id, (wins.get(id) ?? 0) + Number(place === 1));
+      matches.set(id, (matches.get(id) ?? 0) + 1);
+    }
+    if (round.measurements) {
+      if (round.measurements.length !== round.models.length || round.measurements.some(sample => sample !== null &&
+        (!Number.isFinite(sample.cost) || sample.cost < 0 || !Number.isFinite(sample.ms) || sample.ms <= 0))) {
+        throw new Error("Unexpected benchmark measurements.");
+      }
+      const sum = round.measurements.reduce((total, sample) => total + (sample?.cost ?? 0), 0);
+      if (sum - round.cost > 0.000001) throw new Error("Benchmark measurements exceed the round cost.");
+      for (const [seat, sample] of round.measurements.entries()) {
+        if (!sample) continue;
+        const id = round.models[seat];
+        const samples = performance.get(id) ?? [];
+        samples.push(sample);
+        performance.set(id, samples);
+      }
     }
     cost += round.cost;
     history.push(point(roundsBefore + index + 1));
   }
-  const entries = BENCHMARK_MODELS.map(({ id, name, lab }) => ({ modelId: id, name, lab,
-    rating: ratings.get(id)! / 100, matches: roundsBefore + record.rounds.length, wins: wins.get(id)! }))
+  const entries = catalogue.map(({ id, name, lab }) => ({ modelId: id, name, lab,
+    rating: ratings.get(id)! / 100, matches: matches.get(id)!, wins: wins.get(id)! }))
     .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name))
     .map((entry, _, list) => ({ ...entry, rank: list.findIndex(other => other.rating === entry.rating) + 1 }));
-  return { mode: "quick", rounds: roundsBefore + record.rounds.length, entries, history, cost };
+  return { mode: "quick", rounds: roundsBefore + record.rounds.length, entries, history,
+    ...(performance.size ? { performance: Object.fromEntries(performance) } : {}), cost };
 }
