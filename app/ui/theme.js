@@ -15,13 +15,22 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    const selector = document.querySelector(".theme-select");
-    selector.value = root.dataset.theme;
-    selector.hidden = false;
-    selector.addEventListener("change", () => {
-      apply(selector.value);
+    const toggle = document.querySelector(".theme-switch input");
+    const selector = toggle ? null : document.querySelector(".theme-select");
+    const control = toggle ?? selector;
+    if (!control) return;
+    if (toggle) {
+      toggle.checked = root.dataset.theme === "dark";
+      toggle.closest(".theme-switch").hidden = false;
+    } else {
+      selector.value = root.dataset.theme;
+      selector.hidden = false;
+    }
+    control.addEventListener("change", () => {
+      const theme = toggle ? (toggle.checked ? "dark" : "light") : selector.value;
+      apply(theme);
       try {
-        localStorage.setItem(key, selector.value);
+        localStorage.setItem(key, theme);
       } catch {
         // The selection still applies to the current page.
       }

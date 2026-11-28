@@ -3,8 +3,8 @@ import type pg from "pg";
 import { transaction } from "./db.js";
 import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION,
   VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
-import { scoreBenchmark } from "./model-benchmark.js";
-import type { BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
+import { refitBenchmarkRatings, scoreBenchmark } from "./model-benchmark.js";
+import type { BenchmarkOutcome, BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
 const efforts = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model.effort ?? BENCHMARK_REASONING_EFFORT]));
@@ -66,6 +66,14 @@ export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn:
 }
 
 export async function addArchivedTurnCounts(pool: pg.Pool) {
+  return replayArchive(pool, "backfill");
+}
+
+export async function refitModelRatings(pool: pg.Pool, preview: boolean) {
+  return replayArchive(pool, preview ? "preview" : "refit");
+}
+
+async function replayArchive(pool: pg.Pool, operation: "backfill" | "preview" | "refit") {
   return transaction(pool, async client => {
     await client.query("SET LOCAL ROLE arena_owner");
     await client.query("LOCK TABLE arena.model_benchmarks IN SHARE ROW EXCLUSIVE MODE");
@@ -73,12 +81,16 @@ export async function addArchivedTurnCounts(pool: pg.Pool) {
       "SELECT seed, record, board FROM arena.model_benchmarks ORDER BY rounds");
     let previous: ModelBoard | undefined;
     let updated = 0;
+    let refitAt: number | undefined;
+    const outcomes: BenchmarkOutcome[] = [];
     for (const row of rows) {
-      const { cost: _, ...board } = scoreBenchmark(row.record, previous);
+      const { cost: _, ...scored } = scoreBenchmark(row.record, previous, outcome => outcomes.push(outcome));
+      const board = row.board.ratingRefit === "team-logistic-v1" ? refitBenchmarkRatings(scored, outcomes) : scored;
+      if (board.ratingRefit) refitAt = board.rounds;
       if (!isDeepStrictEqual(publicBoard("quick", row.board), publicBoard("quick", board))) {
         throw new Error("The archive does not reproduce the published model ratings.");
       }
-      if (board.performance && !isDeepStrictEqual(row.board.performance, board.performance)) {
+      if (operation === "backfill" && board.performance && !isDeepStrictEqual(row.board.performance, board.performance)) {
         await client.query(`UPDATE arena.model_benchmarks
           SET board = jsonb_set(board, '{performance}', $2::jsonb) WHERE seed = $1`,
         [row.seed, JSON.stringify(board.performance)]);
@@ -86,7 +98,15 @@ export async function addArchivedTurnCounts(pool: pg.Pool) {
       }
       previous = board;
     }
-    return { updated, rounds: previous?.rounds ?? 0 };
+    if (operation === "backfill") return { updated, rounds: previous?.rounds ?? 0 };
+    if (!previous) throw new Error("There are no published rounds to refit.");
+    if (refitAt !== undefined) return { applied: false, refitAt, rounds: previous.rounds, entries: previous.entries };
+    const board = refitBenchmarkRatings(previous, outcomes);
+    if (operation === "refit") {
+      await client.query("UPDATE arena.model_benchmarks SET board = $2 WHERE seed = $1",
+        [rows.at(-1)!.seed, JSON.stringify(board)]);
+    }
+    return { applied: operation === "refit", rounds: board.rounds, before: previous.entries, entries: board.entries };
   });
 }
 

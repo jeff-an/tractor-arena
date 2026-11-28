@@ -99,9 +99,52 @@ export type ModelBoard = {
   entries: { modelId: string; name: string; lab: string; rating: number; matches: number; wins: number; rank: number }[];
   history: { round: number; ratings: Record<string, number> }[];
   performance?: Record<string, (PerformanceSample & { turns?: number })[]>;
+  ratingRefit?: "team-logistic-v1";
 };
 
-export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): ModelBoard & { cost: number } {
+export type BenchmarkOutcome = { models: string[]; winningParity: number };
+
+function rankEntries(entries: Omit<ModelBoard["entries"][number], "rank">[]): ModelBoard["entries"] {
+  return entries.sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name))
+    .map((entry, _, list) => ({ ...entry, rank: list.findIndex(other => other.rating === entry.rating) + 1 }));
+}
+
+export function refitBenchmarkRatings(board: ModelBoard, outcomes: BenchmarkOutcome[]): ModelBoard {
+  if (outcomes.length !== board.rounds) throw new Error("The refit requires one outcome per archived round.");
+  const indices = new Map(board.entries.map((entry, index) => [entry.modelId, index]));
+  const lineups = outcomes.map(({ models, winningParity }) => models.map((id, seat) => {
+    const index = indices.get(id);
+    if (index === undefined) throw new Error("Archived outcome contains a model missing from the leaderboard.");
+    return { index, weight: seat % 2 === winningParity ? 0.5 : -0.5 };
+  }));
+  // Fit one Bernoulli observation per round on the difference of team averages.
+  // A 200 Elo standard deviation around 1500 keeps sparse histories from taking extreme values.
+  const scale = 400 / Math.log(10);
+  const precision = (scale / 200) ** 2;
+  const step = 1 / (precision + lineups.length / 4);
+  let strengths = board.entries.map(() => 0);
+  for (let iteration = 0; iteration < 10_000; iteration++) {
+    const gradient = strengths.map(strength => -precision * strength);
+    for (const lineup of lineups) {
+      const margin = lineup.reduce((sum, { index, weight }) => sum + weight * strengths[index], 0);
+      const residual = 1 / (1 + Math.exp(margin));
+      for (const { index, weight } of lineup) gradient[index] += weight * residual;
+    }
+    if (gradient.every(value => Math.abs(value) < 1e-8)) {
+      const entries = rankEntries(board.entries.map((entry, index) => ({
+        ...entry, rating: Math.round(START_RATING + 100 * scale * strengths[index]) / 100,
+      })));
+      const ratings = Object.fromEntries(entries.map(entry => [entry.modelId, entry.rating]));
+      return { ...board, entries, ratingRefit: "team-logistic-v1",
+        history: [...board.history.slice(0, -1), { round: board.rounds, ratings }] };
+    }
+    strengths = strengths.map((strength, index) => strength + step * gradient[index]);
+  }
+  throw new Error("The benchmark rating refit did not converge.");
+}
+
+export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard,
+  onOutcome?: (outcome: BenchmarkOutcome) => void): ModelBoard & { cost: number } {
   if (!record || !/^[a-f0-9]{64}$/.test(record.seed) ||
       !Array.isArray(record.rounds) || !validCampaign(record.protocol, record.rounds.length)) {
     throw new Error("Expected complete balanced blocks for the current benchmark protocol.");
@@ -151,6 +194,7 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
       throw new Error("Benchmark round is incomplete.");
     }
     const winner = game.result.winner === "defenders" ? game.dealer % 2 : 1 - game.dealer % 2;
+    onOutcome?.({ models: round.models, winningParity: winner });
     const players = round.models.map((id, seat) => ({ id, place: seat % 2 === winner ? 1 : 3, forfeited: false }));
     for (const { id, place, after } of ratingChanges(players, ratings)) {
       ratings.set(id, after);
@@ -175,10 +219,8 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
     cost += round.cost;
     history.push(point(roundsBefore + index + 1));
   }
-  const entries = catalogue.map(({ id, name, lab }) => ({ modelId: id, name, lab,
-    rating: ratings.get(id)! / 100, matches: matches.get(id)!, wins: wins.get(id)! }))
-    .sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name))
-    .map((entry, _, list) => ({ ...entry, rank: list.findIndex(other => other.rating === entry.rating) + 1 }));
+  const entries = rankEntries(catalogue.map(({ id, name, lab }) => ({ modelId: id, name, lab,
+    rating: ratings.get(id)! / 100, matches: matches.get(id)!, wins: wins.get(id)! })));
   return { mode: "quick", rounds: roundsBefore + record.rounds.length, entries, history,
     ...(performance.size ? { performance: Object.fromEntries(performance) } : {}), cost };
 }

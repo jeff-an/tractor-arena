@@ -37,6 +37,7 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.match(document, /\/arena-assets\/arena.js/);
       assert.match(document, /<html[^>]*data-theme="dark"/);
       assert.match(document, /\/arena-assets\/theme.js/);
+      assert.match(document, /<input type="checkbox" role="switch" checked>/);
     }
     for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css", "/arena-assets/theme.js",
       "/arena-assets/leaderboard.js", "/arena-assets/methodology.js", "/favicon.svg"]) {
@@ -59,7 +60,9 @@ test("browser views preserve private invitations and the old watch response", { 
         const response = await fetch(previous.base + "/v1/models/standings?mode=quick&time=turn&variants=1",
           { signal: AbortSignal.timeout(4000) });
         assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(),
+        const { reasoningEfforts, ...board } = await response.json();
+        if (reasoningEfforts !== undefined) assert.deepEqual(reasoningEfforts, {});
+        assert.deepEqual(board,
           { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [] });
       } finally {
         await previous.stop();

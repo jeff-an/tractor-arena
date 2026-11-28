@@ -3,8 +3,8 @@ import test from "node:test";
 import { deal, playCards } from "../src/game.js";
 import { BENCHMARK_MODELS, BENCHMARK_RULES, BENCHMARK_VERSION, EXPANDED_BENCHMARK_MODELS, EXPANDED_BENCHMARK_VERSION,
   VARIANT_BENCHMARK_MODELS, VARIANT_BENCHMARK_VERSION, gatewayChoice } from "../src/gateway-model.js";
-import type { BenchmarkRecord } from "../src/model-benchmark.js";
-import { choices, observation, schedule, scoreBenchmark } from "../src/model-benchmark.js";
+import type { BenchmarkOutcome, BenchmarkRecord } from "../src/model-benchmark.js";
+import { choices, observation, refitBenchmarkRatings, schedule, scoreBenchmark } from "../src/model-benchmark.js";
 
 test("model benchmark balances seats and partners, and scores only complete replayable rounds", () => {
   const seed = "a".repeat(64);
@@ -43,6 +43,37 @@ function replayFixture(seed: string, protocol: string, rounds: ReturnType<typeof
   });
   return { seed, protocol, rounds: fixture };
 }
+
+test("the team refit uses one outcome per round and seeds the next Elo update", () => {
+  const seed = "f".repeat(64);
+  const record = replayFixture(seed, BENCHMARK_VERSION, schedule(seed, 3));
+  const outcomes: BenchmarkOutcome[] = [];
+  const board = scoreBenchmark(record, undefined, outcome => outcomes.push(outcome));
+  assert.throws(() => refitBenchmarkRatings(board, outcomes.slice(1)), /one outcome per archived round/);
+  const refitted = refitBenchmarkRatings(board, outcomes);
+  assert.deepEqual(refitted, refitBenchmarkRatings(board, [...outcomes].reverse()));
+  assert.deepEqual(refitted.history.slice(0, -1), board.history.slice(0, -1));
+  assert.equal(refitted.rounds, board.rounds);
+  for (const entry of refitted.entries) {
+    const original = board.entries.find(item => item.modelId === entry.modelId)!;
+    assert.equal(entry.matches, original.matches);
+    assert.equal(entry.wins, original.wins);
+    assert.equal(refitted.history.at(-1)?.ratings[entry.modelId], entry.rating);
+  }
+
+  const models = BENCHMARK_MODELS.map(item => item.id);
+  const unanimous = refitBenchmarkRatings(board, Array.from({ length: board.rounds }, () => ({ models, winningParity: 0 })));
+  assert.deepEqual(unanimous.entries.map(entry => entry.rank), [1, 1, 3, 3]);
+  assert.ok(unanimous.entries[0].rating > 1500 && unanimous.entries.at(-1)!.rating < 1500);
+  assert.equal(unanimous.entries.reduce((sum, entry) => sum + entry.rating, 0), 6000);
+
+  const next = scoreBenchmark(record, refitted);
+  assert.equal(next.rounds, 24);
+  assert.deepEqual(next.history.slice(0, refitted.history.length), refitted.history);
+  assert.notDeepEqual(next.entries, scoreBenchmark(record, board).entries);
+  assert.equal(next.ratingRefit, undefined);
+});
+
 test("expanded campaigns rotate all seats and balance every teammate pair", () => {
   const seed = "b".repeat(64);
   const rounds = schedule(seed, 15, EXPANDED_BENCHMARK_VERSION);

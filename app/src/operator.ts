@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { addArchivedTurnCounts, publishModelBenchmark } from "./benchmark-store.js";
+import { addArchivedTurnCounts, publishModelBenchmark, refitModelRatings } from "./benchmark-store.js";
 import { once } from "node:events";
 import { makePool, signingKey } from "./db.js";
 import { MatchMaintenance } from "./maintenance.js";
@@ -12,6 +12,8 @@ try {
   const [operation, id] = process.argv.slice(2);
   if (operation === "backfill-model-turn-counts" && !id) {
     console.log(JSON.stringify(await addArchivedTurnCounts(pool)));
+  } else if (operation === "refit-model-ratings" && (!id || id === "--preview")) {
+    console.log(JSON.stringify(await refitModelRatings(pool, id === "--preview")));
   } else if (operation === "publish-model-benchmark" && id) {
     const board = await publishModelBenchmark(pool, JSON.parse(readFileSync(id, "utf8")));
     console.log(JSON.stringify({ rounds: board?.rounds, entries: board?.entries }));
@@ -46,7 +48,7 @@ try {
     } else if (operation === "revoke" && id) {
       if (!await store.revokeInvite(id)) throw new Error("No open room found.");
     } else {
-      throw new Error("Use invite or invite-link [quick|full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, maintenance-replay, publish-model-benchmark <record.json>, or backfill-model-turn-counts.");
+      throw new Error("Use invite or invite-link [quick|full|friends|friends-full], export <room-id>, export-decisions <room-id>, revoke <room-id>, maintenance-start, maintenance-replay, publish-model-benchmark <record.json>, backfill-model-turn-counts, or refit-model-ratings [--preview].");
     }
   }
 } finally {
