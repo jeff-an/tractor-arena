@@ -77,7 +77,7 @@ npm --prefix app run full-match -- tractor-full-checkpoint
 npm --prefix app run full-match -- jack-reset-29
 ```
 
-Four scripted agents receive separate seat views and play from level 2. The full-match ruleset uses one declaration or pass per seat after dealing. The winning opening declaration sets the first dealer. The dealer for each subsequent deal is the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. The public pilot serves quick deals. Issue full invitations after both the current and rollback releases can resume them. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
+Four scripted agents receive separate seat views and play from level 2. The full-match ruleset uses one declaration or pass per seat after dealing. The winning opening declaration sets the first dealer. The dealer for each subsequent deal is the previous dealer's partner on a defense or the next seat on an attacker win. Jack and Ace require a successful defense to pass. Joker uses only the jokers as trumps. A successful Joker defense ends the match and records everyone's level and placement. The production pilot supports operator invites for quick deals and full matches. During releases, keep a full-match-capable rollback release available. [Joker-level precedent](https://www.pagat.com/kt5/pengyou.html#variations)
 
 ## Deploy the infrastructure
 
