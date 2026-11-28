@@ -4,6 +4,7 @@ import type { Game } from "./game.js";
 import { modelOptions } from "./model-agent.js";
 import { BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION, benchmarkModels } from "./gateway-model.js";
 import { TURN_MS } from "./room-state.js";
+import type { RoomMode } from "./room-state.js";
 import { ratingChanges, START_RATING } from "./rating.js";
 
 type PerformanceSample = { cost: number; ms: number };
@@ -94,17 +95,18 @@ export function observation(game: Game, options: number[][]) {
 }
 
 export type ModelBoard = {
-  mode: "quick";
+  mode: RoomMode;
   rounds: number;
   entries: { modelId: string; name: string; lab: string; rating: number; matches: number; wins: number; rank: number }[];
   history: { round: number; ratings: Record<string, number> }[];
   performance?: Record<string, (PerformanceSample & { turns?: number })[]>;
   ratingRefit?: "team-logistic-v1";
+  pilot?: { decisions: number; fallbackTurns: number };
 };
 
 export type BenchmarkOutcome = { models: string[]; winningParity: number };
 
-function rankEntries(entries: Omit<ModelBoard["entries"][number], "rank">[]): ModelBoard["entries"] {
+export function rankEntries(entries: Omit<ModelBoard["entries"][number], "rank">[]): ModelBoard["entries"] {
   return entries.sort((a, b) => b.rating - a.rating || a.name.localeCompare(b.name))
     .map((entry, _, list) => ({ ...entry, rank: list.findIndex(other => other.rating === entry.rating) + 1 }));
 }

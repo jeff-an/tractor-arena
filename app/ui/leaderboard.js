@@ -15,6 +15,7 @@ const integer = new Intl.NumberFormat();
 const ratingNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const percentage = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 const order = new Intl.Collator();
+const displayedRating = rating => 1500 + 2 * (rating - 1500);
 const seriesColors = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const svgNamespace = "http://www.w3.org/2000/svg";
 
@@ -59,7 +60,7 @@ function axis(values) {
 function ratingAt(point, id) {
   if (!Object.hasOwn(point.ratings, id)) return undefined;
   const rating = point.ratings[id];
-  return Number.isFinite(rating) ? rating : undefined;
+  return Number.isFinite(rating) ? displayedRating(rating) : undefined;
 }
 
 function ratingSnapshot(entries, colors) {
@@ -123,7 +124,7 @@ function ratingSnapshot(entries, colors) {
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
-function frontierChart(entries, measurements, colors, metric) {
+function frontierChart(entries, measurements, colors, metric, playUnit) {
   const isCost = metric === "cost";
   const metricName = isCost ? "Cost" : "Decision time";
   const unit = isCost ? value => dollars.format(value) : value => seconds.format(value) + "s";
@@ -183,15 +184,17 @@ function frontierChart(entries, measurements, colors, metric) {
       element("p", {}, element("span", {}, "Highest Elo"), element("strong", {}, modelLabel(leader)),
         element("small", {}, ratingNumber.format(leader.rating) + " Elo")),
       element("p", {}, element("span", {}, isCost ? "Lowest cost" : "Fastest average turn"),
-        element("strong", {}, modelLabel(efficiencyLeader)), element("small", {}, unit(efficiencyLeader.x) + (isCost ? " per round" : " per turn")))),
+        element("strong", {}, modelLabel(efficiencyLeader)), element("small", {}, unit(efficiencyLeader.x) +
+          (isCost ? " per " + playUnit : " per turn")))),
     element("div", { class: "frontier-chart-grid" }, plot,
       element("div", { class: "frontier-legend" },
-        element("div", { class: "frontier-legend-head" }, element("span", {}, "Models"), element("span", {}, isCost ? "Median cost / round" : "Avg. time / turn")),
+        element("div", { class: "frontier-legend-head" }, element("span", {}, "Models"),
+          element("span", {}, isCost ? "Median cost / " + playUnit : "Avg. time / turn")),
         notes)),
     element("div", { class: "frontier-footer" },
       element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }),
         "Best Elo for the " + metricName.toLowerCase()),
-      element("span", {}, sampleCopy + (isCost ? " measured rounds per model" : " measured decisions per model")),
+      element("span", {}, sampleCopy + (isCost ? " measured " + playUnit + "s per model" : " measured decisions per model")),
       ...(isCost ? [] : [element("span", {}, "60s turn clock")]),
       element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
   function draw(nextWidth) {
@@ -218,7 +221,7 @@ function frontierChart(entries, measurements, colors, metric) {
     }
     grid.append(vector("text", { x: frame.left, y: 11, class: "frontier-axis-label" }, "Elo"),
       vector("text", { x: (frame.left + frame.right) / 2, y: height - 6, "text-anchor": "middle",
-        class: "frontier-axis-label" }, isCost ? "Median gateway cost per model per round" : "Average decision time per turn"));
+        class: "frontier-axis-label" }, isCost ? "Median gateway cost per model per " + playUnit : "Average decision time per turn"));
     const path = vector("polyline", { class: "frontier-trace",
       points: frontier.map(model => x(model.x) + "," + y(model.rating)).join(" ") });
     const marked = vector("g");
@@ -278,14 +281,14 @@ function smoothTrace(points) {
   }).join("");
 }
 
-function ratingChart(entries, history, colors) {
-  const ordered = history.filter(point => point.round % 4 === 0 || point.round === history.at(-1)?.round)
+function ratingChart(entries, history, colors, mode, playUnit) {
+  const ordered = history.filter(point => mode !== "quick" || point.round % 4 === 0 || point.round === history.at(-1)?.round)
     .sort((a, b) => a.round - b.round);
   const samples = ordered.filter(point => entries.some(model => ratingAt(point, model.modelId) !== undefined));
   const models = entries.filter(model => samples.some(point => ratingAt(point, model.modelId) !== undefined));
   if (!samples.length) return element("div", { class: "model-chart-state" }, "Rating history is unavailable.");
 
-  const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history by round" });
+  const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history by " + playUnit });
   const graph = vector("svg", { "aria-hidden": "true", focusable: "false" });
   plot.append(graph);
   const moment = element("span", { class: "model-chart-moment" });
@@ -325,7 +328,7 @@ function ratingChart(entries, history, colors) {
   function select(index) {
     selected = Math.max(0, Math.min(samples.length - 1, index));
     const point = samples[selected];
-    const period = point.round === 0 ? "Starting ratings" : "After round " + integer.format(point.round);
+    const period = point.round === 0 ? "Starting ratings" : "After " + playUnit + " " + integer.format(point.round);
     moment.textContent = period;
     const summary = [];
     for (const model of models) {
@@ -430,11 +433,11 @@ function ratingChart(entries, history, colors) {
   observer.observe(plot);
   select(selected);
   return element("div", { class: "model-chart-body" }, plot, element("div", { class: "model-chart-caption" },
-    element("span", {}, "After every four rounds"), moment), labels,
+    element("span", {}, mode === "quick" ? "After every four rounds" : "After each " + playUnit), moment), labels,
   element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work"));
 }
 
-function standings(entries, colors) {
+function standings(entries, colors, playUnit) {
   const search = element("input", { type: "search", placeholder: "Search models", "aria-label": "Search models",
     autocomplete: "off" });
   const results = element("div", { class: "model-sr-only", role: "status" });
@@ -445,7 +448,8 @@ function standings(entries, colors) {
   const rate = model => model.matches ? model.wins / model.matches : 0;
 
   const table = element("table", { class: "model-table", "aria-label": "Model standings" },
-    element("thead", {}, element("tr", {}, ...columns.map(([key, title, ascending]) => {
+    element("thead", {}, element("tr", {}, ...columns.map(([key, label, ascending]) => {
+      const title = key === "matches" && playUnit === "match" ? "Matches" : label;
       const control = element("button", { type: "button" }, title);
       const head = element("th", { scope: "col", class: (key === "rank" || key === "name") ? "" : "num" }, control);
       control.addEventListener("click", () => {
@@ -513,6 +517,7 @@ export async function leaderboard({ main, screen, request }) {
   const url = new URL(location.href);
   const requested = url.searchParams.get("mode");
   const mode = Object.hasOwn(formats, requested) ? requested : "quick";
+  const playUnit = mode.endsWith("full") ? "match" : "round";
   const select = element("select", { "aria-label": "Benchmark format" },
     ...Object.entries(formats).map(([key, name]) => element("option", { value: key,
       ...(key === mode ? { selected: "" } : {}) }, name)));
@@ -531,16 +536,17 @@ export async function leaderboard({ main, screen, request }) {
     content.setAttribute("aria-busy", "true");
     content.replaceChildren(element("div", { class: "model-chart-state", role: "status" }, "Loading ratings…"));
     try {
-      const { rounds, entries: rows, history, requestedReasoningEffort, reasoningEfforts, measurements = [] } =
-        await request("/v1/models/standings?time=turn&variants=1&mode=" + mode)
+      const { rounds, entries: rows, history, requestedReasoningEffort, reasoningEfforts, measurements = [], pilot } =
+        await request("/v1/models/standings?time=turn&variants=1&pilot=1&mode=" + mode)
         .catch(error => {
           if (error.status !== 404) throw error;
           return request("/v1/models/leaderboard?mode=" + mode);
         });
       const entries = rows.map(model => ({
-        ...model, effort: reasoningEfforts?.[model.modelId] ?? requestedReasoningEffort,
+        ...model, rating: displayedRating(model.rating),
+        effort: reasoningEfforts?.[model.modelId] ?? requestedReasoningEffort,
       }));
-      total.replaceChildren(element("strong", {}, integer.format(rounds)), " rounds played");
+      total.replaceChildren(element("strong", {}, integer.format(rounds)), " " + playUnit + "s played");
       const colors = new Map([...entries].sort((a, b) => order.compare(a.modelId, b.modelId))
         .map((model, index) => [model.modelId, index]));
       if (entries.length) {
@@ -566,7 +572,7 @@ export async function leaderboard({ main, screen, request }) {
               panel.hidden = kind !== id;
             }
             const { panel } = panels.get(kind);
-            if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind));
+            if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind, playUnit));
           }
           content.replaceChildren(controls, ...[...panels.values()].map(({ panel }) => panel));
           heading.textContent = "Performance frontier";
@@ -574,13 +580,15 @@ export async function leaderboard({ main, screen, request }) {
         } else {
           content.replaceChildren(ratingSnapshot(entries, colors));
         }
-        main.append(standings(entries, colors), element("section",
+        if (pilot?.fallbackTurns) total.title = integer.format(pilot.fallbackTurns) + " of " +
+          integer.format(pilot.decisions) + " decisions used a reference move after a gateway failure";
+        main.append(standings(entries, colors, playUnit), element("section",
           { class: "model-chart model-history panel", id: "history", "aria-labelledby": "model-history-heading" },
           element("div", { class: "model-chart-head" }, element("h2", { id: "model-history-heading" }, "Ratings over time")),
-          ratingChart(entries, history, colors)));
+          ratingChart(entries, history, colors, mode, playUnit)));
       } else {
         content.replaceChildren(element("div", { class: "model-chart-state" },
-          element("strong", {}, "No benchmark rounds yet"),
+          element("strong", {}, "No benchmark " + playUnit + "s yet"),
           element("p", {}, "Ratings appear once a benchmark for this format is published."),
           mode !== "quick" ? element("a", { href: "/leaderboard" }, "View 4-player single rounds") : ""));
       }

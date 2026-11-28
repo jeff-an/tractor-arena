@@ -5,19 +5,18 @@ import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSI
   VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { refitBenchmarkRatings, scoreBenchmark } from "./model-benchmark.js";
 import type { BenchmarkOutcome, BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
+import { PILOT_PROTOCOLS, pilotMode, scorePilot } from "./model-match-benchmark.js";
+import type { PilotRecord } from "./model-match-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
 const efforts = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model.effort ?? BENCHMARK_REASONING_EFFORT]));
+const quickProtocols = [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION];
 
-async function latest(connection: Pick<pg.Pool, "query">): Promise<ModelBoard | undefined> {
+async function latest(connection: Pick<pg.Pool, "query">, mode: RoomMode): Promise<ModelBoard | undefined> {
   const { rows } = await connection.query<{ board: ModelBoard }>(
-    "SELECT board FROM arena.model_benchmarks WHERE protocol IN ($1, $2, $3) ORDER BY rounds DESC LIMIT 1",
-    [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION]);
+    "SELECT board FROM arena.model_benchmarks WHERE protocol = ANY($1::text[]) ORDER BY rounds DESC LIMIT 1",
+    [mode === "quick" ? quickProtocols : [PILOT_PROTOCOLS[mode]]]);
   return rows[0]?.board;
-}
-
-async function boardForMode(pool: pg.Pool, mode: RoomMode) {
-  return mode === "quick" ? await latest(pool) : undefined;
 }
 
 function publicBoard(mode: RoomMode, board: ModelBoard | undefined) {
@@ -31,7 +30,7 @@ function legacyBoard(mode: RoomMode, board: ModelBoard | undefined) {
 }
 
 export async function modelLeaderboard(pool: pg.Pool, mode: RoomMode) {
-  return legacyBoard(mode, await boardForMode(pool, mode));
+  return legacyBoard(mode, await latest(pool, mode));
 }
 
 function median(values: number[]): number {
@@ -40,8 +39,8 @@ function median(values: number[]): number {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
-export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn: boolean, variants = false) {
-  const board = await boardForMode(pool, mode);
+export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn: boolean, variants = false, pilot = false) {
+  const board = await latest(pool, mode);
   const measurements = Object.entries(board?.performance ?? {}).flatMap(([modelId, samples]) => {
     if (!samples.length) return [];
     const turnSamples = samples.filter(sample => sample.turns !== undefined);
@@ -62,6 +61,7 @@ export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn:
     requestedReasoningEffort: uniformEffort.size === 1 ? [...uniformEffort][0] : null,
     measurements,
     ...(variants ? { reasoningEfforts: modelEfforts } : {}),
+    ...(pilot && board?.pilot ? { pilot: board.pilot } : {}),
   };
 }
 
@@ -78,7 +78,7 @@ async function replayArchive(pool: pg.Pool, operation: "backfill" | "preview" | 
     await client.query("SET LOCAL ROLE arena_owner");
     await client.query("LOCK TABLE arena.model_benchmarks IN SHARE ROW EXCLUSIVE MODE");
     const { rows } = await client.query<{ seed: string; record: BenchmarkRecord; board: ModelBoard }>(
-      "SELECT seed, record, board FROM arena.model_benchmarks ORDER BY rounds");
+      "SELECT seed, record, board FROM arena.model_benchmarks WHERE protocol = ANY($1::text[]) ORDER BY rounds", [quickProtocols]);
     let previous: ModelBoard | undefined;
     let updated = 0;
     let refitAt: number | undefined;
@@ -110,31 +110,39 @@ async function replayArchive(pool: pg.Pool, operation: "backfill" | "preview" | 
   });
 }
 
-export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkRecord) {
+export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkRecord | PilotRecord) {
   return transaction(pool, async client => {
     await client.query("SET LOCAL ROLE arena_owner");
+    const mode = pilotMode(record?.protocol) ?? "quick";
     // One writer appends to the model rating history at a time.
     await client.query("LOCK TABLE arena.model_benchmarks IN SHARE ROW EXCLUSIVE MODE");
-    const { rows } = await client.query<{ record: BenchmarkRecord }>(
+    const { rows } = await client.query<{ record: BenchmarkRecord | PilotRecord }>(
       "SELECT record FROM arena.model_benchmarks WHERE seed = $1", [record?.seed]);
     if (rows[0]) {
       if (JSON.stringify(await roundTrip(client, record)) !== JSON.stringify(rows[0].record)) {
         throw new Error("This benchmark seed already has a different published record.");
       }
-      return await latest(client);
+      return await latest(client, mode);
     }
-    if (!Array.isArray(record?.rounds) || !record.rounds.every(round => Array.isArray(round?.turnDurationsMs))) {
-      throw new Error("New benchmark records require a duration for every turn.");
+    const previous = await latest(client, mode);
+    let board: ModelBoard;
+    if ("matches" in record && mode !== "quick") {
+      board = scorePilot(record, previous);
+    } else {
+      if (!("rounds" in record) || !Array.isArray(record.rounds) || !record.rounds.every(round => Array.isArray(round?.turnDurationsMs))) {
+        throw new Error("New benchmark records require a duration for every turn.");
+      }
+      const { cost: _, ...scored } = scoreBenchmark(record, previous);
+      board = scored;
     }
-    const { cost: _, ...board } = scoreBenchmark(record, await latest(client));
     await client.query("INSERT INTO arena.model_benchmarks (seed, protocol, record, board, rounds) VALUES ($1, $2, $3, $4, $5)",
       [record.seed, record.protocol, JSON.stringify(record), JSON.stringify(board), board.rounds]);
     return board;
   });
 }
 
-async function roundTrip(client: pg.PoolClient, record: BenchmarkRecord) {
+async function roundTrip(client: pg.PoolClient, record: BenchmarkRecord | PilotRecord) {
   // Compare using Postgres JSONB's canonical key order.
-  const { rows } = await client.query<{ record: BenchmarkRecord }>("SELECT $1::jsonb AS record", [JSON.stringify(record)]);
+  const { rows } = await client.query<{ record: BenchmarkRecord | PilotRecord }>("SELECT $1::jsonb AS record", [JSON.stringify(record)]);
   return rows[0].record;
 }

@@ -16,7 +16,8 @@
     "operator": "node dist/src/operator.js",
     "runner": "node dist/src/runner.js",
     "full-match": "node dist/src/run-full-match.js",
-    "model-benchmark": "node dist/src/run-model-benchmark.js"
+    "model-benchmark": "node dist/src/run-model-benchmark.js",
+    "model-match-benchmark": "node dist/src/run-model-match-benchmark.js"
   },
   "dependencies": {
     "@redis/client": "6.4.0",

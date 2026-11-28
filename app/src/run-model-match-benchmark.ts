@@ -1,0 +1,119 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { BENCHMARK_RULES, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
+import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
+import { TURN_MS } from "./room-state.js";
+
+const [format, output, countText] = process.argv.slice(2);
+if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText) {
+  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count>.");
+}
+if (existsSync(output)) throw new Error("Benchmark output already exists.");
+const mode = format as PilotMode;
+const protocol = PILOT_PROTOCOLS[mode];
+const checkpoint = output + ".partial";
+const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
+  record: PilotRecord; cost: number; unmetered: number; pending: number;
+} : null;
+const seed = saved?.record.seed ?? randomBytes(32).toString("hex");
+const schedule = pilotSchedule(mode, seed, Number(countText));
+const catalogue = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model]));
+if (saved && (saved.record.protocol !== protocol || saved.record.matches.length !== schedule.length)) {
+  throw new Error("The partial run uses a different mode or match count.");
+}
+const key = process.env.ARENA_MODEL_API_KEY_FILE ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim()
+  : process.env.VERCEL_AI_GATEWAY_KEY;
+const limit = Number(process.env.ARENA_BENCHMARK_COST_LIMIT);
+if (!key || !Number.isFinite(limit) || limit <= 0) throw new Error("Set the gateway key and an explicit pilot spend limit.");
+
+const record: PilotRecord = saved?.record ?? { protocol, seed, matches: schedule.map(({ models }) => ({
+  picks: [], measurements: models.map(() => ({ cost: 0, ms: 0, turns: 0 })),
+})) };
+let cost = saved?.cost ?? 0;
+let unmetered = (saved?.unmetered ?? 0) + (saved?.pending ?? 0);
+let pending = 0;
+let completed = 0;
+const stop = new AbortController();
+const rules = mode === "full"
+  ? BENCHMARK_RULES.replace("Play a four-player Tractor (Sheng Ji) round.", "Play a four-player Tractor (Sheng Ji) full match.")
+  : BENCHMARK_RULES.replace(/^.*\n/, "Play five-player Tractor (Sheng Ji), Finding Friends. Seats play clockwise. " +
+    "The dealer buries eight cards, calls the first or second played copy of a non-trump card, and leads first. " +
+    "Whoever plays the called copy joins the dealer after that trick. Their earlier points stop counting for the attack. " +
+    "The dealer defends alone if the call finds nobody or finds the dealer.\n");
+const prompt = rules + (mode === "friends" ? "" :
+  "\nPlayers may declare one or two identical cards of the current level or pass. Two cards overcall a single. " +
+  "The winning side advances levels. At Joker only jokers are trump, and a successful defense ends the match. " +
+  (mode === "full" ? "Partners share a level." : "Each seat has its own level. A solo dealer's defending level gain is doubled."));
+
+function save() {
+  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending }), { mode: 0o600 });
+  renameSync(checkpoint + ".next", checkpoint);
+}
+
+async function runMatch(index: number) {
+  const { models, seed } = schedule[index];
+  const { picks, measurements } = record.matches[index];
+  let match = startPilot(mode, seed);
+  for (const [turn, pick] of picks.entries()) {
+    const { options, reference } = pilotTurn(match, turn);
+    match = playPilot(match, pick === -1 ? reference : options[pick]);
+  }
+  while (!match.result) {
+    stop.signal.throwIfAborted();
+    if (picks.length >= MAX_PILOT_ACTIONS) throw new Error("A pilot match exceeded the action cap.");
+    const start = performance.now();
+    const { options, reference, observation } = pilotTurn(match, picks.length);
+    const measured = measurements[match.active.actor];
+    const model = catalogue.get(models[match.active.actor])!;
+    let pick = 0;
+    if (options.length > 1) {
+      pick = -1;
+      const reserve = ((Buffer.byteLength(prompt + JSON.stringify(observation)) + 4_096) * 32 + 2_048 * 160) / 1_000_000;
+      const deadline = AbortSignal.timeout(TURN_MS);
+      for (let attempt = 0; attempt < 2 && !deadline.aborted; attempt++) {
+        stop.signal.throwIfAborted();
+        if (cost + unmetered + pending + reserve > limit) throw new Error("Reached the pilot spend limit.");
+        pending += reserve;
+        save();
+        let response: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
+        try {
+          response = await gatewayChoice(model.gatewayId ?? model.id, key!, prompt, observation,
+            AbortSignal.any([stop.signal, deadline, AbortSignal.timeout(45_000)]), model.effort);
+        } catch (error) {
+          if (error instanceof Error && /HTTP (400|401|403|404)/.test(error.message)) throw error;
+        } finally {
+          pending -= reserve;
+          if (!response?.metered) unmetered += reserve;
+        }
+        if (!response) continue;
+        cost += response.cost;
+        measured.cost += response.cost;
+        if (deadline.aborted || !options[response.index]) continue;
+        pick = response.index;
+        measured.ms += performance.now() - start;
+        measured.turns++;
+        break;
+      }
+    }
+    picks.push(pick);
+    const roundsBefore = match.deals.length;
+    match = playPilot(match, pick === -1 ? reference : options[pick]);
+    save();
+    if (match.deals.length > roundsBefore && mode !== "friends" && match.deals.length % 5 === 0) {
+      console.error(mode + " match " + (index + 1) + " reached round " + match.deals.length + " · $" + cost.toFixed(2));
+    }
+  }
+  console.error(mode + " completed " + ++completed + "/" + schedule.length + " · $" + cost.toFixed(2));
+}
+
+try {
+  await Promise.all(schedule.map((_, index) => runMatch(index)));
+  const board = scorePilot(record);
+  writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
+  console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered }));
+} catch (error) {
+  stop.abort();
+  save();
+  throw error;
+}
