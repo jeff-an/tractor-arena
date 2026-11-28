@@ -1,15 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { transaction } from "./db.js";
-import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
+import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION,
+  VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { scoreBenchmark } from "./model-benchmark.js";
 import type { BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
+const efforts = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model.effort ?? BENCHMARK_REASONING_EFFORT]));
+
 async function latest(connection: Pick<pg.Pool, "query">): Promise<ModelBoard | undefined> {
   const { rows } = await connection.query<{ board: ModelBoard }>(
-    "SELECT board FROM arena.model_benchmarks WHERE protocol IN ($1, $2) ORDER BY (protocol = $2) DESC, rounds DESC LIMIT 1",
-    [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION]);
+    "SELECT board FROM arena.model_benchmarks WHERE protocol IN ($1, $2, $3) ORDER BY rounds DESC LIMIT 1",
+    [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION]);
   return rows[0]?.board;
 }
 
@@ -21,8 +24,14 @@ function publicBoard(mode: RoomMode, board: ModelBoard | undefined) {
   return { mode, rounds: board?.rounds ?? 0, entries: board?.entries ?? [], history: board?.history ?? [] };
 }
 
+function legacyBoard(mode: RoomMode, board: ModelBoard | undefined) {
+  const result = publicBoard(mode, board);
+  return { ...result, entries: result.entries.map(entry => efforts.get(entry.modelId) === "high"
+    ? { ...entry, name: entry.name + " (High)" } : entry) };
+}
+
 export async function modelLeaderboard(pool: pg.Pool, mode: RoomMode) {
-  return publicBoard(mode, await boardForMode(pool, mode));
+  return legacyBoard(mode, await boardForMode(pool, mode));
 }
 
 function median(values: number[]): number {
@@ -31,7 +40,7 @@ function median(values: number[]): number {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
-export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn: boolean) {
+export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn: boolean, variants = false) {
   const board = await boardForMode(pool, mode);
   const measurements = Object.entries(board?.performance ?? {}).flatMap(([modelId, samples]) => {
     if (!samples.length) return [];
@@ -45,7 +54,15 @@ export async function modelStandings(pool: pg.Pool, mode: RoomMode, timePerTurn:
         averageTurnSeconds: turnSamples.reduce((total, sample) => total + sample.ms, 0) / (1000 * measuredTurns) } : {}),
     }];
   });
-  return { ...publicBoard(mode, board), requestedReasoningEffort: board ? BENCHMARK_REASONING_EFFORT : null, measurements };
+  const modelEfforts = Object.fromEntries((board?.entries ?? []).map(entry =>
+    [entry.modelId, efforts.get(entry.modelId) ?? BENCHMARK_REASONING_EFFORT]));
+  const uniformEffort = new Set(Object.values(modelEfforts));
+  return {
+    ...(variants ? publicBoard(mode, board) : legacyBoard(mode, board)),
+    requestedReasoningEffort: uniformEffort.size === 1 ? [...uniformEffort][0] : null,
+    measurements,
+    ...(variants ? { reasoningEfforts: modelEfforts } : {}),
+  };
 }
 
 export async function addArchivedTurnCounts(pool: pg.Pool) {

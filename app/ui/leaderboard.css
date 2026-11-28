@@ -88,6 +88,9 @@
 .model-series-3 { --model-ink: var(--plot-plum); }
 .model-series-4 { --model-ink: var(--plot-cyan); }
 .model-series-5 { --model-ink: var(--plot-rose); }
+.model-series-6 { --model-ink: #907217; }
+.model-series-7 { --model-ink: #3849a3; }
+.model-series-8 { --model-ink: #52712a; }
 .model-chart-caption {
   display: flex;
   justify-content: space-between;
@@ -304,13 +307,6 @@
   .model-chart-caption { gap: 4px; }
 }
 
-.model-effort {
-  color: var(--muted);
-  border-left: 1px solid var(--line);
-  margin-left: 10px;
-  padding-left: 10px;
-  white-space: nowrap;
-}
 .snapshot-controls {
   display: flex;
   gap: 4px;
@@ -359,7 +355,6 @@
   .snapshot-label { gap: 4px; font-size: 12px; }
   .snapshot-rating { font-size: 12px; }
   .snapshot-ticks text { font-size: 9px; }
-  .model-effort { display: block; margin-left: 0; padding-left: 0; border-left: 0; }
 }
 
 .frontier-chart-body { padding: 8px 24px 18px; }

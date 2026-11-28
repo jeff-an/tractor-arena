@@ -49,11 +49,10 @@ export function methodology({ main, screen }) {
     element("ul", {}, ...items.map(([id, name]) => element("li", {}, link(name, "#" + id)))));
 
   const benchmark = section(...items[0],
-    paragraph("Each single round seats four models. We send every model the same rules-only prompt, response format, and Low reasoning effort request through Vercel AI Gateway. Providers map that request to their own reasoning controls."),
+    paragraph("Each single round seats four models. Every model receives the same rules-only prompt, response format, and output cap through Vercel AI Gateway. The leaderboard lists the requested reasoning effort beside each model. Each effort setting has its own rating. Providers map the request to their own reasoning controls."),
     paragraph("Each turn includes the acting model’s hand, the public trick history, and a shortlist of up to 24 legal moves. All seats use the same move generator and seeded shuffle. When the shortlist has one option, the engine plays it directly."),
     element("dl", { class: "method-parameters", "aria-label": "Vercel AI Gateway request settings" },
       ...[
-        ["Requested reasoning effort", "Low"],
         ["Output cap", "2,048 tokens"],
         ["Turn deadline", "60 seconds"],
         ["Request timeout", "At most 45 seconds"],
@@ -61,7 +60,7 @@ export function methodology({ main, screen }) {
       ].map(([name, value]) => element("div", {}, element("dt", {}, name), element("dd", {}, value)))));
 
   const fairness = section(...items[1],
-    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. The six-model campaign covers every group of four. Every pair partners in two of their six shared groups and faces each other in the other four."),
+    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. The nine-entry campaign gives every entry 32 rounds and pairs it with every other entry for one four-round rotation. Every pair also plays against each other. Each new campaign shuffles the lineups."),
     seatRotation());
 
   const ratings = section(...items[2],

@@ -2,24 +2,26 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { deal, playCards } from "./game.js";
-import { BENCHMARK_RULES, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, gatewayChoice } from "./gateway-model.js";
+import { BENCHMARK_RULES, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION,
+  benchmarkModels, gatewayChoice } from "./gateway-model.js";
 import { TURN_MS } from "./room-state.js";
 import { choices, observation, schedule, scoreBenchmark, validCampaign } from "./model-benchmark.js";
 import type { BenchmarkRecord, BenchmarkRound } from "./model-benchmark.js";
 
 const args = process.argv.slice(2);
 const expanded = args[0] === "--expanded";
-if (expanded) args.shift();
-const [output, count = expanded ? "60" : "24", requestedSeed] = args;
+const variants = args[0] === "--variants";
+if (expanded || variants) args.shift();
+const [output, count = variants ? "72" : expanded ? "60" : "24", requestedSeed] = args;
 const checkpoint = output + ".partial";
 const saved = output && existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
   protocol: string; seed: string; rounds: (BenchmarkRound | null)[]; cost: number; unmeteredReserve?: number; failedAttempts?: number[];
 } : null;
 const seed = requestedSeed ?? saved?.seed ?? randomBytes(32).toString("hex");
 const rounds = Number(count);
-const protocol = expanded ? EXPANDED_BENCHMARK_VERSION : BENCHMARK_VERSION;
+const protocol = variants ? VARIANT_BENCHMARK_VERSION : expanded ? EXPANDED_BENCHMARK_VERSION : BENCHMARK_VERSION;
 if (!output || !validCampaign(protocol, rounds) || !/^[a-f0-9]{64}$/.test(seed)) {
-  throw new Error("Use model-benchmark [--expanded] <output.json> [rounds] [64-character hex seed].");
+  throw new Error("Use model-benchmark [--expanded|--variants] <output.json> [rounds] [64-character hex seed].");
 }
 const key = process.env.ARENA_MODEL_API_KEY_FILE ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim()
   : process.env.VERCEL_AI_GATEWAY_KEY ?? process.env.AI_GATEWAY_API_KEY;
@@ -33,6 +35,7 @@ if (saved && (saved.seed !== seed || saved.protocol !== protocol || saved.rounds
   throw new Error("The partial run uses a different seed or benchmark protocol.");
 }
 const scheduled = schedule(seed, rounds / 4, protocol);
+const models = new Map(benchmarkModels(protocol).map(model => [model.id, model]));
 const stop = new AbortController();
 let cost = saved?.cost ?? 0;
 let unmeteredReserve = saved?.unmeteredReserve ?? 0;
@@ -51,10 +54,10 @@ function saveProgress() {
   renameSync(checkpoint + ".next", checkpoint);
 }
 
-function turnElapsed(start: number, signal: AbortSignal): number {
+function turnElapsed(start: number, signal: AbortSignal, model: string): number {
   stop.signal.throwIfAborted();
   const elapsed = performance.now() - start;
-  if (signal.aborted || elapsed >= TURN_MS) throw new UnscoredRound("Turn deadline expired.");
+  if (signal.aborted || elapsed >= TURN_MS) throw new UnscoredRound("Turn deadline expired (" + model + ").");
   return elapsed;
 }
 
@@ -79,22 +82,22 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
     stop.signal.throwIfAborted();
     const turnStart = performance.now();
     const options = choices(game);
+    const model = models.get(round.models[game.actor])!;
     let index = 0;
     if (options.length > 1) {
-      const model = round.models[game.actor];
       const measured = measurements[game.actor];
       const start = performance.now();
       const turnSignal = AbortSignal.any([stop.signal, AbortSignal.timeout(Math.max(1,
-        Math.floor(TURN_MS - turnElapsed(turnStart, stop.signal))))]);
+        Math.floor(TURN_MS - turnElapsed(turnStart, stop.signal, model.id))))]);
       const position = observation(game, options);
       for (let attempt = 0; ; attempt++) {
-        turnElapsed(turnStart, turnSignal);
+        turnElapsed(turnStart, turnSignal, model.id);
         const reserve = reserveRequest(position);
         let result: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
         try {
           try {
-            result = await gatewayChoice(model, key!, BENCHMARK_RULES, position,
-              AbortSignal.any([turnSignal, AbortSignal.timeout(45_000)]));
+            result = await gatewayChoice(model.gatewayId ?? model.id, key!, BENCHMARK_RULES, position,
+              AbortSignal.any([turnSignal, AbortSignal.timeout(45_000)]), model.effort);
           } finally {
             inFlightReserve -= reserve;
             if (!result?.metered) unmeteredReserve += reserve;
@@ -103,30 +106,30 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
           record.cost += result.cost;
           measured.cost += result.cost;
           measured.metered &&= result.metered;
-          turnElapsed(turnStart, turnSignal);
+          turnElapsed(turnStart, turnSignal, model.id);
           if (!options[result.index]) {
-            throw new Error(model + " did not choose a legal option (" + result.finish + ", output tokens " + result.outputTokens + ").");
+            throw new Error(model.id + " did not choose a legal option (" + result.finish + ", output tokens " + result.outputTokens + ").");
           }
           index = result.index;
           record.decisions[game.actor]++;
           measured.ms += performance.now() - start;
           break;
         } catch (error) {
-          turnElapsed(turnStart, turnSignal);
+          turnElapsed(turnStart, turnSignal, model.id);
           if (!(error instanceof Error && error.message.includes("did not choose a legal option"))) measured.metered = false;
           if (error instanceof Error && /HTTP (400|401|403|404)/.test(error.message)) throw error;
-          if (attempt >= 2) throw new UnscoredRound("Gateway retries exhausted.");
+          if (attempt >= 2) throw new UnscoredRound("Gateway retries exhausted (" + model.id + ").");
           record.retries++;
           try {
             await delay(350 * (attempt + 1), undefined, { signal: turnSignal });
           } catch {
-            turnElapsed(turnStart, turnSignal);
+            turnElapsed(turnStart, turnSignal, model.id);
           }
         }
       }
     }
     const selection = options[index];
-    turnDurationsMs.push(turnElapsed(turnStart, stop.signal));
+    turnDurationsMs.push(turnElapsed(turnStart, stop.signal, model.id));
     record.actions.push(selection);
     game = playCards(game, game.actor, selection).game;
   }

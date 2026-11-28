@@ -47,6 +47,8 @@ test("browser views preserve private invitations and the old watch response", { 
       { mode: "friends-full", rounds: 0, entries: [], history: [] });
     assert.deepEqual(await call("/v1/models/standings?mode=quick"),
       { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [] });
+    assert.deepEqual(await call("/v1/models/standings?mode=quick&variants=1"),
+      { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [], reasoningEfforts: {} });
     await assert.rejects(pool.query("SELECT record FROM arena.model_benchmarks"), { code: "42501" });
     const shared = await call("/v1/lobbies/invite", room.invite);
     assert.equal(shared.roomId, room.roomId);

@@ -55,7 +55,7 @@ with (directory / "worker.lock").open("a") as lock:
     results = campaign / "results.json"
     environment = dict(os.environ, ARENA_BENCHMARK_COST_LIMIT=str(reservation),
                        ARENA_BENCHMARK_CONCURRENCY=os.environ.get("ARENA_BENCHMARK_CONCURRENCY", "16"))
-    command = ["node", "app/dist/src/run-model-benchmark.js", "--expanded", str(results), "60"]
+    command = ["node", "app/dist/src/run-model-benchmark.js", "--variants", str(results)]
     key_command = shlex.split(os.environ.get("ARENA_BENCHMARK_KEY_COMMAND", ""))
     if key_command:
         with tempfile.TemporaryFile(dir=directory) as secret:

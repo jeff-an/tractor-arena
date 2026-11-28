@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cardFace, deal, houseMove, playCards, randomSource, SEATS, seatView, shuffled } from "./game.js";
 import type { Game } from "./game.js";
 import { modelOptions } from "./model-agent.js";
-import { BENCHMARK_MODELS, BENCHMARK_VERSION, EXPANDED_BENCHMARK_MODELS, EXPANDED_BENCHMARK_VERSION } from "./gateway-model.js";
+import { BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION, benchmarkModels } from "./gateway-model.js";
 import { TURN_MS } from "./room-state.js";
 import { ratingChanges, START_RATING } from "./rating.js";
 
@@ -21,7 +21,8 @@ export type BenchmarkRound = {
 export type BenchmarkRecord = { protocol: string; seed: string; rounds: BenchmarkRound[] };
 
 export function validCampaign(protocol: string, rounds: number): boolean {
-  const blockSize = protocol === BENCHMARK_VERSION ? 12 : protocol === EXPANDED_BENCHMARK_VERSION ? 60 : 0;
+  const blockSize = { [BENCHMARK_VERSION]: 12, [EXPANDED_BENCHMARK_VERSION]: 60,
+    [VARIANT_BENCHMARK_VERSION]: 72 }[protocol] ?? 0;
   return blockSize > 0 && Number.isSafeInteger(rounds) && rounds >= blockSize && rounds <= 144 && rounds % blockSize === 0;
 }
 
@@ -56,11 +57,19 @@ function expandedMatchups(models: string[], next: (size: number) => number): str
   return schedule;
 }
 
+function variantMatchups(models: string[], next: (size: number) => number): string[][] {
+  // Opposite seats in these templates span the four cyclic distances on nine
+  // indices. Translating both lineups gives every pair one partnership.
+  const templates = [[0, 1, 2, 4], [0, 1, 5, 2]];
+  return shuffled(templates.flatMap(template => models.map((_, offset) =>
+    template.map(index => models[(index + offset) % models.length]))), next);
+}
+
 export function schedule(seed: string, blocks: number, protocol = BENCHMARK_VERSION) {
   const next = randomSource(seed + ":initial-order");
-  const catalogue = protocol === EXPANDED_BENCHMARK_VERSION ? EXPANDED_BENCHMARK_MODELS : BENCHMARK_MODELS;
-  const models = shuffled(catalogue.map(model => model.id), next);
-  const matchups = protocol === EXPANDED_BENCHMARK_VERSION ? expandedMatchups(models, next) : arrangements(models);
+  const models = shuffled(benchmarkModels(protocol).map(model => model.id), next);
+  const matchups = protocol === VARIANT_BENCHMARK_VERSION ? variantMatchups(models, next)
+    : protocol === EXPANDED_BENCHMARK_VERSION ? expandedMatchups(models, next) : arrangements(models);
   return Array.from({ length: blocks }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":deck:" + block).digest("hex");
     const seats = matchups[block % matchups.length];
@@ -98,7 +107,7 @@ export function scoreBenchmark(record: BenchmarkRecord, previous?: ModelBoard): 
     throw new Error("Expected complete balanced blocks for the current benchmark protocol.");
   }
   const expected = schedule(record.seed, record.rounds.length / 4, record.protocol);
-  const catalogue = record.protocol === EXPANDED_BENCHMARK_VERSION ? EXPANDED_BENCHMARK_MODELS : BENCHMARK_MODELS;
+  const catalogue = benchmarkModels(record.protocol);
   const ratings = new Map<string, number>();
   const wins = new Map<string, number>();
   const matches = new Map<string, number>();
