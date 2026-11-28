@@ -235,9 +235,9 @@ function gameView(container, game, room) {
   container.replaceChildren(
     el("p", { class: "table-phase" }, el("strong", {}, phase),
       assigned && room.status === "playing" ? " · " + assigned.agentId + " to act" : ""),
-    facts.length ? el("dl", { class: "table-facts" }, ...facts) : null,
-    game.deal && game.levels ? el("p", { class: "muted" },
-      (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / ")) : null,
+    ...(facts.length ? [el("dl", { class: "table-facts" }, ...facts)] : []),
+    ...(game.deal && game.levels ? [el("p", { class: "muted" },
+      (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / "))] : []),
     ...(game.friend ? [el("p", { class: "muted" }, "Friend call " + game.friend.face + " · Copy " + game.friend.occurrence +
       (game.friend.seat == null ? "" : " · Seat " + (game.friend.seat + 1)))] : []),
     ...(plays.length ? [el("h3", {}, game.trick?.length ? "Current trick" : "Last trick"),
