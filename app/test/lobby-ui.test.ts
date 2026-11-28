@@ -37,7 +37,10 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.match(document, /\/arena-assets\/arena.js/);
       assert.match(document, /<html[^>]*data-theme="dark"/);
       assert.match(document, /\/arena-assets\/theme.js/);
-      assert.match(document, /<input type="checkbox" role="switch" checked>/);
+      assert.match(document, /<footer[^>]*>[\s\S]*<fieldset class="theme-picker" aria-label="Color theme" hidden>/);
+      assert.deepEqual([...document.matchAll(/type="radio" name="theme" value="(\w+)"/g)].map(match => match[1]),
+        ["system", "light", "dark"]);
+      assert.match(document, /value="dark" aria-label="Dark" checked/);
     }
     for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css", "/arena-assets/theme.js",
       "/arena-assets/leaderboard.js", "/arena-assets/methodology.js", "/favicon.svg"]) {
