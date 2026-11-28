@@ -66,6 +66,7 @@ test("agents finish during a database outage and replay a durable journal exactl
     const checkId = (await view(tokens[0])).readyCheck!.id;
     for (const token of tokens) await call(path + "/ready", token, { checkId });
     const seats = await Promise.all(tokens.map(view));
+    const tokensBySeat = new Map(seats.map(({ game }, index) => [game!.seat, tokens[index]]));
     const dealer = seats.findIndex((seat) => seat.turn);
     const bury = { type: "play", turnVersion: seats[dealer].turn!.version, submissionId: randomUUID(),
       cards: seats[dealer].game!.hand.slice(0, 8).map(({ id }) => id) };
@@ -118,30 +119,31 @@ test("agents finish during a database outage and replay a durable journal exactl
     const snapshot = await journal.snapshot(mode, roomId);
     const expired = new Date(Date.now() - 1_000);
     await cache.command(["HSET", hashKey, "deadline", String(expired.getTime()), "snapshot",
-      JSON.stringify({ ...snapshot, turn_deadline: expired })]);
+      JSON.stringify({ ...snapshot, turn_deadline: expired })], 3000);
     const kicked = await call<View>(path + "/state?since=" + extended.version + "&waitMs=2000", tokens[dealer]);
     assert.ok(kicked.forfeited);
 
     let current = kicked;
     let lastPlay: { seat: string; data: object; receipt: unknown } | undefined;
     for (let attempt = 0; attempt < 120; attempt++) {
-      const states = await Promise.all(tokens.map(view));
-      current = states[0];
+      current = await view(tokens[0]);
       if (current.status === "finished") break;
-      const index = states.findIndex((state) => state.turn);
-      if (index < 0) {
-        const afterBot = await call<View>(path + "/state?since=" + current.version + "&waitMs=2000", tokens[0]);
+      const token = tokensBySeat.get(current.game!.actor)!;
+      const state = await view(token);
+      if (state.version !== current.version) continue;
+      if (!state.turn) {
+        assert.ok(state.forfeited);
+        const afterBot = await call<View>(path + "/state?since=" + current.version + "&waitMs=3000", tokens[0]);
         assert.ok(afterBot.version > current.version, "the house bot did not advance the forfeited seat");
         continue;
       }
-      const state = states[index];
       const game = state.game!;
       assert.ok(!("matchResult" in game));
       const cards = houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
         hands: [0, 1, 2, 3].map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) });
       const data = { type: "play", cards, turnVersion: state.turn!.version, submissionId: randomUUID() };
-      const receipt = await call(path + "/actions", tokens[index], data);
-      lastPlay = { seat: tokens[index], data, receipt };
+      const receipt = await call(path + "/actions", token, data);
+      lastPlay = { seat: token, data, receipt };
     }
     assert.equal(current.status, "finished");
     assert.ok(lastPlay);
@@ -164,14 +166,14 @@ test("agents finish during a database outage and replay a durable journal exactl
       }
     }
     const removedField = `event:${before.version + 66}`;
-    const savedFrame = await cache.command<string | null>(["HGET", hashKey, removedField]);
+    const savedFrame = await cache.command<string | null>(["HGET", hashKey, removedField], 3000);
     assert.ok(savedFrame);
-    await cache.command(["HDEL", hashKey, removedField]);
+    await cache.command(["HDEL", hashKey, removedField], 3000);
     await assert.rejects(operator("maintenance-replay"), (error: unknown) => /journal entry is missing/.test(String(error)));
     const partial = await pool.query<{ version: number }>("SELECT version FROM arena.rooms WHERE id = $1", [roomId]);
     assert.equal(partial.rows[0].version, before.version + 64);
     assert.equal((await journal.mode())?.phase, "active");
-    await cache.command(["HSET", hashKey, removedField, savedFrame]);
+    await cache.command(["HSET", hashKey, removedField, savedFrame], 3000);
     assert.deepEqual(await operator("maintenance-replay"), { rooms: 1, turns: current.version - before.version - 64 });
     assert.deepEqual(await operator("maintenance-replay"), { rooms: 0, turns: 0 });
     assert.equal(await journal.mode(), null);
