@@ -13,7 +13,7 @@ if (expanded) args.shift();
 const [output, count = expanded ? "60" : "24", requestedSeed] = args;
 const checkpoint = output + ".partial";
 const saved = output && existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
-  protocol: string; seed: string; rounds: (BenchmarkRound | null)[]; cost: number; unmeteredReserve?: number;
+  protocol: string; seed: string; rounds: (BenchmarkRound | null)[]; cost: number; unmeteredReserve?: number; failedAttempts?: number[];
 } : null;
 const seed = requestedSeed ?? saved?.seed ?? randomBytes(32).toString("hex");
 const rounds = Number(count);
@@ -39,18 +39,22 @@ let unmeteredReserve = saved?.unmeteredReserve ?? 0;
 let inFlightReserve = 0;
 let next = 0;
 const results: (BenchmarkRound | null)[] = saved?.rounds ?? Array(rounds).fill(null);
+const failedAttempts = saved?.failedAttempts ?? Array<number>(rounds).fill(0);
+const pending = scheduled.flatMap((_, index) => results[index] ? [] : [index]);
 let completed = results.filter(Boolean).length;
+const MAX_ROUND_ATTEMPTS = 3;
+class UnscoredRound extends Error {}
 
 function saveProgress() {
-  writeFileSync(checkpoint + ".next", JSON.stringify({ protocol, seed, rounds: results, cost, unmeteredReserve }),
+  writeFileSync(checkpoint + ".next", JSON.stringify({ protocol, seed, rounds: results, cost, unmeteredReserve, failedAttempts }),
     { mode: 0o600 });
   renameSync(checkpoint + ".next", checkpoint);
 }
 
 function turnElapsed(start: number, signal: AbortSignal): number {
-  signal.throwIfAborted();
+  stop.signal.throwIfAborted();
   const elapsed = performance.now() - start;
-  if (elapsed >= TURN_MS) throw new Error("Benchmark turn expired before a move was accepted.");
+  if (signal.aborted || elapsed >= TURN_MS) throw new UnscoredRound("Turn deadline expired.");
   return elapsed;
 }
 
@@ -110,9 +114,14 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
         } catch (error) {
           turnElapsed(turnStart, turnSignal);
           if (!(error instanceof Error && error.message.includes("did not choose a legal option"))) measured.metered = false;
-          if (attempt >= 2 || stop.signal.aborted || error instanceof Error && /HTTP (400|401|403|404)/.test(error.message)) throw error;
+          if (error instanceof Error && /HTTP (400|401|403|404)/.test(error.message)) throw error;
+          if (attempt >= 2) throw new UnscoredRound("Gateway retries exhausted.");
           record.retries++;
-          await delay(350 * (attempt + 1), undefined, { signal: turnSignal });
+          try {
+            await delay(350 * (attempt + 1), undefined, { signal: turnSignal });
+          } catch {
+            turnElapsed(turnStart, turnSignal);
+          }
         }
       }
     }
@@ -127,21 +136,32 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
 
 try {
   await Promise.all(Array.from({ length: Math.min(rounds, concurrency) }, async () => {
-    while (next < rounds) {
-      const index = next++;
-      if (results[index]) continue;
-      results[index] = await play(scheduled[index]);
-      saveProgress();
-      console.error("Completed round " + ++completed + "/" + rounds + " • gateway spend $" + cost.toFixed(2));
+    while (next < pending.length) {
+      const index = pending[next++];
+      if (failedAttempts[index] >= MAX_ROUND_ATTEMPTS) continue;
+      try {
+        results[index] = await play(scheduled[index]);
+        saveProgress();
+        console.error("Completed round " + ++completed + "/" + rounds + " • gateway spend $" + cost.toFixed(2));
+      } catch (error) {
+        if (!(error instanceof UnscoredRound)) throw error;
+        failedAttempts[index]++;
+        const retry = failedAttempts[index] < MAX_ROUND_ATTEMPTS;
+        if (retry) pending.push(index);
+        saveProgress();
+        console.error("Round " + (index + 1) + ": " + error.message + (retry ? " Requeued." : " Attempts exhausted."));
+      }
     }
   }));
   const finished = results.filter((round): round is BenchmarkRound => round !== null);
+  if (finished.length !== scheduled.length) throw new Error("The balanced campaign did not finish. Completed rounds were saved.");
   const record: BenchmarkRecord = { protocol, seed, rounds: finished };
   const score = scoreBenchmark(record);
   writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
   console.log(JSON.stringify({ rounds: score.rounds, entries: score.entries,
-    retries: finished.reduce((total, round) => total + round.retries, 0), cost, unmeteredReserve }));
+    retries: finished.reduce((total, round) => total + round.retries, 0), cost, unmeteredReserve, unscoredAttempts: failedAttempts.reduce((total, attempts) => total + attempts, 0) }));
 } catch (error) {
+  unmeteredReserve += inFlightReserve;
   stop.abort();
   saveProgress();
   throw error;

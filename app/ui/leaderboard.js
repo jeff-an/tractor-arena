@@ -173,7 +173,7 @@ function frontierChart(entries, measurements, colors, metric) {
     element("div", { class: "frontier-callouts" },
       element("p", {}, element("span", {}, "Highest Elo"), element("strong", {}, leader.name),
         element("small", {}, ratingNumber.format(leader.rating) + " Elo")),
-      element("p", {}, element("span", {}, isCost ? "Lowest cost" : "Shortest decision time"),
+      element("p", {}, element("span", {}, isCost ? "Lowest cost" : "Fastest average turn"),
         element("strong", {}, efficiencyLeader.name), element("small", {}, unit(efficiencyLeader.x) + (isCost ? " per round" : " per turn")))),
     element("div", { class: "frontier-chart-grid" }, plot,
       element("div", { class: "frontier-legend" },
