@@ -49,6 +49,18 @@ test("browser views preserve private invitations and the old watch response", { 
       { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [] });
     assert.deepEqual(await call("/v1/models/standings?mode=quick&variants=1"),
       { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [], reasoningEfforts: {} });
+    if (process.env.ARENA_TEST_PREVIOUS_SERVER) {
+      const previous = await startLocalServer(key, process.env.ARENA_TEST_PREVIOUS_SERVER);
+      try {
+        const response = await fetch(previous.base + "/v1/models/standings?mode=quick&time=turn&variants=1",
+          { signal: AbortSignal.timeout(4000) });
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(),
+          { mode: "quick", rounds: 0, entries: [], history: [], requestedReasoningEffort: null, measurements: [] });
+      } finally {
+        await previous.stop();
+      }
+    }
     await assert.rejects(pool.query("SELECT record FROM arena.model_benchmarks"), { code: "42501" });
     const shared = await call("/v1/lobbies/invite", room.invite);
     assert.equal(shared.roomId, room.roomId);
