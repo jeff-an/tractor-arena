@@ -6,6 +6,7 @@ const files = {
   "index.html": "text/html; charset=utf-8",
   "arena.css": "text/css; charset=utf-8",
   "arena.js": "text/javascript; charset=utf-8",
+  "theme.js": "text/javascript; charset=utf-8",
   "leaderboard.js": "text/javascript; charset=utf-8",
   "leaderboard.css": "text/css; charset=utf-8",
   "methodology.js": "text/javascript; charset=utf-8",

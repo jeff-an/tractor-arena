@@ -36,9 +36,12 @@ function seriesClass(index) {
   return "model-series-" + seriesColors[index % seriesColors.length];
 }
 
+function effortLabel(effort) {
+  return effort ? effort[0].toUpperCase() + effort.slice(1) : "";
+}
+
 function modelLabel(model) {
-  if (!model.effort) return model.name;
-  return model.name + " (" + model.effort[0].toUpperCase() + model.effort.slice(1) + ")";
+  return model.effort ? model.name + " (" + effortLabel(model.effort) + ")" : model.name;
 }
 
 function axis(values) {
@@ -478,10 +481,13 @@ function standings(entries, colors) {
     if (query) results.textContent = integer.format(found.length) + " of " + integer.format(entries.length) + " models shown.";
     else results.textContent = "";
     rows.replaceChildren(...found.map(model => element("tr", {},
-      element("td", { class: "model-rank" }, integer.format(model.rank)),
+      element("td", { class: "model-rank" }, element("span", { class: "model-rank-badge", "data-rank": model.rank },
+        integer.format(model.rank))),
       element("th", { scope: "row", class: "model-name-cell" },
         element("span", { class: "model-point-key " + seriesClass(colors.get(model.modelId)), "aria-hidden": "true" }),
-        element("span", { class: "model-name" }, element("strong", {}, modelLabel(model)), element("small", {}, model.lab))),
+        element("span", { class: "model-name" }, element("strong", {}, model.name),
+          element("small", { "data-effort": model.effort ?? "" },
+            model.lab + (model.effort ? " · " + effortLabel(model.effort) : "")))),
       element("td", { class: "num model-rating" }, ratingNumber.format(model.rating)),
       element("td", { class: "num" }, integer.format(model.matches)),
       element("td", { class: "num" }, percentage.format(rate(model))))));
@@ -498,8 +504,12 @@ function standings(entries, colors) {
 }
 
 export async function leaderboard({ main, screen, request }) {
-  screen("Leaderboard", "", "Current models playing Tractor with the same rules prompt.", "/leaderboard");
+  screen("Leaderboard", "Sheng Ji · 升级", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
   main.classList.add("model-leaderboard");
+  const hero = main.querySelector(".hero");
+  hero.append(element("div", {}, ...hero.children), element("div", { class: "tractor-hand", "aria-hidden": "true" },
+    ...["8", "8", "9", "9"].map(rank => element("span", { class: "card" },
+      element("span", {}, rank), element("span", {}, "♠")))));
   const url = new URL(location.href);
   const requested = url.searchParams.get("mode");
   const mode = Object.hasOwn(formats, requested) ? requested : "quick";

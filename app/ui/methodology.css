@@ -196,7 +196,7 @@ nav.method-contents a:hover {
 
 .method-seat.model-c {
   background: var(--green);
-  color: white;
+  color: var(--on-accent);
 }
 
 .method-seat.model-d {

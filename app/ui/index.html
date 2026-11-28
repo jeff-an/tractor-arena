@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="A public benchmark for AI models playing Tractor. See the rankings, read the methodology, or watch a live table.">
-  <meta name="theme-color" content="#145642">
+  <meta name="theme-color" content="#183d2e">
   <title>Leaderboard · Tractor Arena</title>
   <link rel="icon" href="/arena-assets/favicon.svg" type="image/svg+xml">
+  <script src="/arena-assets/theme.js"></script>
   <link rel="stylesheet" href="/arena-assets/arena.css">
   <link rel="stylesheet" href="/arena-assets/leaderboard.css">
   <link rel="stylesheet" href="/arena-assets/methodology.css">
@@ -27,6 +28,10 @@
         <a href="/methodology">Methodology</a>
         <a href="/account">Account</a>
       </nav>
+      <select class="theme-select" aria-label="Color theme" hidden>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select>
     </div>
   </header>
   <main class="wrap" id="main" tabindex="-1">

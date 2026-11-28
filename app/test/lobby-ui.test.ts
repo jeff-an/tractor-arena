@@ -33,9 +33,13 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.match(html.headers.get("content-type")!, /text\/html/);
       assert.match(html.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
       assert.equal(html.headers.get("referrer-policy"), "no-referrer");
-      assert.match(await html.text(), /\/arena-assets\/arena.js/);
+      const document = await html.text();
+      assert.match(document, /\/arena-assets\/arena.js/);
+      assert.match(document, /<html[^>]*data-theme="dark"/);
+      assert.match(document, /\/arena-assets\/theme.js/);
     }
-    for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css", "/arena-assets/leaderboard.js", "/arena-assets/methodology.js", "/favicon.svg"]) {
+    for (const path of ["/arena-assets/arena.js", "/arena-assets/arena.css", "/arena-assets/theme.js",
+      "/arena-assets/leaderboard.js", "/arena-assets/methodology.js", "/favicon.svg"]) {
       const asset = await fetch(server.base + path);
       assert.equal(asset.status, 200);
       assert.ok((await asset.text()).length > 0);

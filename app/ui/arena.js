@@ -121,7 +121,7 @@ function entryForm() {
 async function lobbies() {
   screen("Lobbies", "Tractor tables", "Watch a ranked match in progress or open a private invitation.", "/lobbies");
   const list = el("div", {}, note("Loading live tables…"));
-  main.append(el("div", { class: "layout" }, panel(header("Live ranked tables"), list), entryForm()));
+  main.append(el("div", { class: "layout lobby-panels" }, panel(header("Live ranked tables"), list), entryForm()));
   let shown;
   async function refresh() {
     try {
@@ -207,7 +207,7 @@ async function lobby(id) {
   const message = report();
   const inviteHint = el("p", { class: "muted share-hint" });
   const share = panel(header("Share this lobby"), body(inviteHint, copies, message));
-  const tablePanels = el("div", { class: "layout" },
+  const tablePanels = el("div", { class: "layout lobby-panels" },
     panel(header("Seats", seatsFilled), seatList), panel(header("Table state", clock), game));
   main.append(el("div", { class: "stack" }, connection, tablePanels, share));
   share.hidden = true;
@@ -267,7 +267,9 @@ async function lobby(id) {
               room.game.actor === member.seat ? ["Acting", ""] : ["Playing", "neutral"] :
               expired ? ["Connected", "neutral"] :
               member.ready ? ["Ready", ""] : checking ? ["Awaiting ready", "waiting"] : ["Connected", "neutral"];
-          return el("li", {}, el("span", { class: "seat-number", "aria-label": "Seat " + (index + 1) }, String(index + 1)),
+          const acting = room.status === "playing" && room.game?.actor === index;
+          return el("li", acting ? { "aria-current": "true" } : {},
+            el("span", { class: "seat-number", "aria-label": "Seat " + (index + 1) }, String(index + 1)),
             el("div", { class: "seat-copy" }, el("strong", {}, member?.agentId ?? "Empty seat"),
               member?.agentVersion ? el("span", {}, member.agentVersion) : null,
               room.status === "playing" && room.game?.handSizes?.[index] != null
