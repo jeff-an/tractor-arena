@@ -71,7 +71,7 @@ async function poll(room: string, token: string, req: IncomingMessage, res: Serv
   const wait = integer(Number(url.searchParams.get("waitMs") ?? "0"), 0, 20_000, "waitMs");
   const ip = origin(req);
   const initial = await store.view(room, token);
-  if (!wait || initial.version !== since || stop.signal.aborted) {
+  if (!wait || initial.version !== since || stop.signal.aborted || res.destroyed) {
     json(res, 200, initial);
     return;
   }
@@ -79,18 +79,20 @@ async function poll(room: string, token: string, req: IncomingMessage, res: Serv
   if (count >= 5) throw new ArenaError(429, "This IP has five active long polls.");
   pollCounts.set(ip, count + 1);
   const connection = new AbortController();
-  res.on("close", () => connection.abort());
+  const disconnected = () => connection.abort();
+  res.once("close", disconnected);
   const signal = AbortSignal.any([stop.signal, connection.signal]);
   const until = performance.now() + wait;
   let view = initial;
   try {
     while (!signal.aborted && performance.now() < until && view.version === since) {
       await delay(Math.max(0, Math.min(400, until - performance.now())), undefined, { signal });
-      view = await store.view(room, token);
+      if (await store.currentVersion(room) !== since && !signal.aborted) view = await store.view(room, token);
     }
   } catch (error) {
     if (!signal.aborted) throw error;
   } finally {
+    res.off("close", disconnected);
     const remaining = (pollCounts.get(ip) ?? 1) - 1;
     if (remaining) pollCounts.set(ip, remaining);
     else pollCounts.delete(ip);

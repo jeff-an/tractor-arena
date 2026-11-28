@@ -183,6 +183,8 @@ Redis flushes its append-only journal on every write and returns an error when i
 
 During normal play, Postgres commits the room, event, and receipt together. The API mirrors the snapshot before responding when Redis is reachable. A read checks the cached version against Postgres, so mixed app releases and writes during a Redis outage stay consistent. If Redis is stale or unavailable, the API reads Postgres directly.
 
+An idle long poll checks the room version in the active store. It reads the full private view when the version changes and revalidates the seat before returning it. A move committed by another API process uses the same version check.
+
 ### Planned Postgres maintenance
 
 Use a maintenance-capable application and rollback release. Run the operator commands from the current release with the runtime Postgres and Redis connection settings. On EC2, access those credentials through Systems Manager and the existing local files. Run `npm --prefix app run operator -- maintenance-start` while both stores are reachable. The command captures active rooms and receipts, fences Postgres writes, and then opens the Redis journal. Once it reports success, proceed with the Postgres maintenance. Active matches keep their current clocks, time chips, and retry behavior. Lobby changes and match exports wait for Postgres replay. An unexpected Postgres outage without a prepared journal returns a temporary error.

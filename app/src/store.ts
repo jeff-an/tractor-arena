@@ -226,15 +226,25 @@ export class ArenaStore {
       const cached = await this.cache.load(id);
       if (cached) {
         // Cache hits still check the current commitment and fence, including when Redis reconnects.
-        const { rows } = await this.pool.query<{ version: number; epoch: string | null }>(`
-          SELECT r.version, m.epoch FROM arena.rooms r CROSS JOIN arena.match_maintenance m WHERE r.id = $1`, [id]);
-        if (rows[0]?.epoch) throw unavailableDuringMaintenance();
-        if (rows[0]?.version === cached.version) return cached;
+        if (await this.postgresVersion(id) === cached.version) return cached;
       }
     }
     const room = await this.postgresSnapshot(id);
     await this.cache?.save(room);
     return room;
+  }
+
+  private async postgresVersion(id: string): Promise<number | null> {
+    const { rows } = await this.pool.query<{ version: number | null; epoch: string | null }>(`
+      SELECT r.version, m.epoch FROM arena.match_maintenance m LEFT JOIN arena.rooms r ON r.id = $1`, [id]);
+    if (rows[0].epoch) throw unavailableDuringMaintenance();
+    return rows[0].version;
+  }
+
+  // Long polls validate the seat with view() before waiting and whenever this version changes.
+  async currentVersion(id: string): Promise<number | null> {
+    const mode = await this.maintenanceMode();
+    return mode ? this.journal!.currentVersion(mode, id) : this.postgresVersion(id);
   }
 
   private async postgresSnapshot(id: string): Promise<RoomSnapshot> {

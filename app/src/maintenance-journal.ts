@@ -71,6 +71,14 @@ export class MaintenanceJournal {
     return roomDates(JSON.parse(value) as RoomSnapshot);
   }
 
+  async currentVersion(mode: Mode, id: string): Promise<number> {
+    if (!mode.rooms.includes(id)) throw unavailableDuringMaintenance();
+    const value = await this.redis.command<string | null>(["HGET", roomKey(mode.epoch, id), "version"], runtimeTimeout);
+    const version = Number(value);
+    if (!Number.isSafeInteger(version) || version < 1) throw unavailableDuringMaintenance();
+    return version;
+  }
+
   private async commit(mode: Mode, update: TurnUpdate, now: Date, receipt?: StoredReceipt): Promise<boolean> {
     const { state: _, ...payload } = update.payload;
     const frame: JournalFrame = { update: { ...update, payload }, receipt, recordedAt: now.toISOString() };

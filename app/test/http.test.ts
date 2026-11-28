@@ -40,12 +40,12 @@ test("private room starts once all agents acknowledge and survives a restart and
     await server?.stop();
   };
   const request = async <Response>(path: string, options: {
-    token?: string; data?: object; status?: number; method?: string;
+    token?: string; data?: object; status?: number; method?: string; replica?: string;
   } = {}): Promise<Response> => {
     const headers = new Headers();
     if (options.token) headers.set("authorization", "Bearer " + options.token);
     if (options.data) headers.set("content-type", "application/json");
-    const result = await fetch(base + path, {
+    const result = await fetch((options.replica ?? base) + path, {
       method: options.method ?? (options.data ? "POST" : "GET"),
       headers, body: options.data ? JSON.stringify(options.data) : undefined, signal: AbortSignal.timeout(5000),
     });
@@ -131,13 +131,35 @@ test("private room starts once all agents acknowledge and survives a restart and
     await request(roomPath + "/replay?token=" + dealer.seatToken, { status: 404 });
     await request(replayUrl.replace(room.roomId, anotherRoom.roomId), { status: 404 });
 
+    const next = (await Promise.all(participants.map(view))).findIndex((state) => state.turn);
+    const player = participants[next];
+    const current = await view(player);
+    const sincePath = roomPath + "/state?since=" + current.version;
+    const idleStarted = performance.now();
+    assert.deepEqual(await request(sincePath + "&waitMs=450", { token: player.seatToken }), current);
+    assert.ok(performance.now() - idleStarted >= 400);
+
     if (previous) {
-      const next = (await Promise.all(participants.map(view))).findIndex((state) => state.turn);
-      const player = participants[next];
-      const current = await view(player);
       const lead = { type: "play", turnVersion: current.turn!.version, submissionId: randomUUID(),
         cards: [current.game!.hand[0].id] };
-      const updated = await request(roomPath + "/actions", { token: player.seatToken, data: lead });
+      const writer = await startLocalServer(key, previous);
+      const polls = Array.from({ length: 6 }, async () => {
+        const response = await fetch(base + sincePath + "&waitMs=3500", {
+          headers: { authorization: "Bearer " + player.seatToken }, signal: AbortSignal.timeout(5000),
+        });
+        return { status: response.status, view: await response.json() as View };
+      });
+      let updated: { version: number };
+      try {
+        assert.equal((await Promise.race(polls)).status, 429, "the sixth request should hit the long-poll limit");
+        updated = await request(roomPath + "/actions", { token: player.seatToken, data: lead, replica: writer.base });
+        const observed = (await Promise.all(polls)).filter(({ status }) => status === 200);
+        assert.equal(observed.length, 5);
+        assert.ok(observed.every(({ view }) => view.version === updated.version && view.version > current.version));
+      } finally {
+        await Promise.allSettled(polls);
+        await writer.stop();
+      }
       const stateBeforeRollback = await view(player);
       await stop();
       await start(previous);
