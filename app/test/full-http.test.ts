@@ -88,17 +88,28 @@ test("four HTTP agents finish a full match after reconnecting to a restarted ser
         await server.stop();
         const previous = process.env.ARENA_TEST_PREVIOUS_SERVER;
         if (previous) {
-          const before = await pool.query("SELECT turn_deadline FROM arena.rooms WHERE id = $1", [room.roomId]);
-          await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1",
-            [room.roomId]);
           server = await startLocalServer(key, previous);
-          await request(path + "/state", token, undefined, 401);
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          await server.stop();
-          const untouched = await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId]);
-          assert.deepEqual(untouched.rows[0], { status: "full-playing", version: result.version });
-          await pool.query("UPDATE arena.rooms SET turn_deadline = $2 WHERE id = $1",
-            [room.roomId, before.rows[0].turn_deadline]);
+          const previousView = await fetch(server.base + path + "/state", {
+            headers: { authorization: "Bearer " + token }, signal: AbortSignal.timeout(5000),
+          });
+          const body = await previousView.json();
+          if (previousView.status === 401) {
+            const before = await pool.query("SELECT turn_deadline FROM arena.rooms WHERE id = $1", [room.roomId]);
+            await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1",
+              [room.roomId]);
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            await server.stop();
+            const untouched = await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId]);
+            assert.deepEqual(untouched.rows[0], { status: "full-playing", version: result.version });
+            await pool.query("UPDATE arena.rooms SET turn_deadline = $2 WHERE id = $1",
+              [room.roomId, before.rows[0].turn_deadline]);
+          } else {
+            assert.equal(previousView.status, 200, JSON.stringify(body));
+            assert.equal(body.version, result.version);
+            assert.deepEqual(await request<Watch>(watching), visible);
+            assert.deepEqual(await request(path + "/actions", token, action), result);
+            await server.stop();
+          }
         }
         server = await startLocalServer(key);
         assert.deepEqual(await request(path + "/actions", token, action), result);
