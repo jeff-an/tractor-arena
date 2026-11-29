@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { authenticatedAgent } from "./accounts.js";
+import { BEDROCK_MODELS } from "./bedrock-model.js";
+import type { BedrockChoice } from "./bedrock-model.js";
 import { balanceMicros, lockCreditOwner } from "./credits.js";
 import { transaction } from "./db.js";
 import { cardFace, deal, houseMove, playCards, seatView } from "./game.js";
@@ -14,7 +16,7 @@ import { practiceBotMove } from "./practice-bot.js";
 import { ArenaError, hashToken } from "./room-state.js";
 
 export const PRACTICE_TOKEN = /^practice_[A-Za-z0-9_-]{43}$/;
-const MODELS = EXPANDED_BENCHMARK_MODELS.filter(model => model.id !== "openai/gpt-6.2-astra");
+const GATEWAY_MODELS = EXPANDED_BENCHMARK_MODELS.filter(model => model.id !== "openai/gpt-6.2-astra" && model.lab !== "Google");
 const TURN_RESERVE = 1_000_000;
 export const TABLE_LIMIT_MICROS = 5_000_000;
 const MAX_RECENT_TABLES = 12;
@@ -24,7 +26,7 @@ type Problem = "balance" | "limit" | "provider";
 type PracticeGame = Game & { modelConversations?: Partial<Record<number, ModelConversation>> };
 type PracticeRow = {
   id: string; owner_id: string; agent_id: string | null; agent_name: string | null; runner_version: string | null;
-  join_hash: string | null; model: string | null; state: PracticeGame; version: number; connected: boolean;
+  join_hash: string | null; model: string | null; bedrock: boolean; state: PracticeGame; version: number; connected: boolean;
   canceled: boolean; problem: Problem | null; bot_ready: boolean; claim_id: string | null; claim_until: Date | null;
   reserved_micros: number; spent_micros: number; created_at: Date;
 };
@@ -60,7 +62,7 @@ async function saveMove(client: pg.PoolClient, row: PracticeRow, state: Practice
   const savedState = state.phase === "finished" || !modelConversations ? game : { ...game, modelConversations };
   const { rows: [saved] } = await client.query<{ version: number }>(`
     UPDATE arena.practice_games SET state = $2, version = version + 1, bot_ready = $3,
-      updated_at = clock_timestamp(), claim_id = NULL, claim_until = NULL, reserved_micros = 0,
+      updated_at = clock_timestamp(), claim_id = NULL, claim_until = NULL, bedrock_claim_until = NULL, reserved_micros = 0,
       spent_micros = spent_micros + $4
     WHERE id = $1 RETURNING version`, [row.id, savedState, activeBot(row, state), charge]);
   return saved.version;
@@ -68,7 +70,7 @@ async function saveMove(client: pg.PoolClient, row: PracticeRow, state: Practice
 
 async function pause(client: pg.PoolClient, id: string, problem: Problem): Promise<void> {
   await client.query(`UPDATE arena.practice_games SET problem = $2, bot_ready = false,
-    version = version + 1, updated_at = clock_timestamp(), claim_id = NULL, claim_until = NULL, reserved_micros = 0
+    version = version + 1, updated_at = clock_timestamp(), claim_id = NULL, claim_until = NULL, bedrock_claim_until = NULL, reserved_micros = 0
     WHERE id = $1`, [id, problem]);
 }
 
@@ -79,10 +81,10 @@ function findTable(row?: PracticeRow): PracticeRow {
 
 export class Practice {
   constructor(private readonly pool: pg.Pool, private readonly signingKey: Buffer,
-    private readonly gatewayKey?: string, private readonly choose = gatewayChoice) {}
+    private readonly gatewayKey?: string, private readonly choose = gatewayChoice, private readonly bedrock?: BedrockChoice) {}
 
-  get hostedAvailable() { return Boolean(this.gatewayKey); }
-  get models() { return this.hostedAvailable ? MODELS : []; }
+  get hostedAvailable() { return Boolean(this.bedrock || this.gatewayKey); }
+  get models() { return this.bedrock ? BEDROCK_MODELS : this.gatewayKey ? GATEWAY_MODELS : []; }
 
   private token(purpose: "invite" | "seat", id: string, extra = "") {
     const signature = createHmac("sha256", this.signingKey).update(JSON.stringify(["practice", purpose, id, extra]));
@@ -123,8 +125,8 @@ export class Practice {
       if (counts.recent >= MAX_RECENT_TABLES) throw new ArenaError(429, "Too many new tables. Try again later.");
       if (counts.open >= MAX_OPEN_TABLES) throw new ArenaError(409, "Finish or end one of your open tables first.");
       if (model) {
-        if (!MODELS.some(entry => entry.id === model)) throw new ArenaError(400, "Choose a listed model.");
         if (!this.hostedAvailable) throw new ArenaError(503, "Hosted opponents are unavailable.");
+        if (!this.models.some(entry => entry.id === model)) throw new ArenaError(400, "Choose a listed model.");
         if (await balanceMicros(client, owner) < TURN_RESERVE) throw new ArenaError(402, "Add credits to play a hosted model.");
       }
       if (agentId) {
@@ -133,9 +135,9 @@ export class Practice {
         if (!found.rowCount) throw new ArenaError(400, "Choose an agent with an active token.");
       }
       const game = deal();
-      await client.query(`INSERT INTO arena.practice_games (id, owner_id, agent_id, invite_hash, model, state, connected, bot_ready)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [id, owner, agentId,
-        agentId ? hashToken(this.token("invite", id)) : null, model, game, !agentId, !agentId && game.actor !== 0]);
+      await client.query(`INSERT INTO arena.practice_games (id, owner_id, agent_id, invite_hash, model, state, connected, bot_ready, bedrock)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [id, owner, agentId,
+        agentId ? hashToken(this.token("invite", id)) : null, model, game, !agentId, !agentId && game.actor !== 0, Boolean(model && this.bedrock)]);
     });
     return this.view(owner, id);
   }
@@ -234,11 +236,22 @@ export class Practice {
     if (!updated.rowCount) throw new ArenaError(409, "This table cannot be resumed.");
   }
 
+  private async availableCredits(client: pg.PoolClient, owner: string) {
+    const available = await balanceMicros(client, owner);
+    const { rows: [{ reserved }] } = await client.query<{ reserved: number }>(`
+      SELECT COALESCE(SUM(reserved_micros), 0)::int AS reserved FROM arena.practice_games
+      WHERE owner_id = $1 AND reserved_micros > 0`, [owner]);
+    return available - reserved;
+  }
+
   async step(hosted: boolean, signal: AbortSignal): Promise<boolean> {
     const work = await transaction(this.pool, async client => {
       const { rows: [row] } = await client.query<PracticeRow>(selectTable + `
-        WHERE (g.model IS NOT NULL) = $1 AND ((g.bot_ready AND NOT g.canceled AND g.claim_id IS NULL)
-          OR g.claim_until <= clock_timestamp())
+        WHERE (g.model IS NOT NULL) = $1 AND (
+          (NOT g.bedrock AND ((g.bot_ready AND NOT g.canceled AND g.claim_id IS NULL) OR g.claim_until <= clock_timestamp()))
+          OR (g.bedrock AND ((g.connected AND NOT g.canceled AND g.claim_id IS NULL
+              AND g.problem IS NULL AND g.state->>'phase' <> 'finished' AND g.state->>'actor' <> '0')
+            OR g.bedrock_claim_until <= clock_timestamp())))
         ORDER BY g.updated_at LIMIT 1 FOR UPDATE OF g SKIP LOCKED`, [hosted]);
       if (!row) return undefined;
       if (row.claim_id) {
@@ -255,13 +268,14 @@ export class Practice {
         return true;
       }
       await lockCreditOwner(client, row.owner_id);
-      if (!this.gatewayKey) await pause(client, row.id, "provider");
+      if (row.bedrock ? !this.bedrock : !this.gatewayKey) await pause(client, row.id, "provider");
       else if (row.spent_micros + TURN_RESERVE > TABLE_LIMIT_MICROS) await pause(client, row.id, "limit");
-      else if (await balanceMicros(client, row.owner_id) < TURN_RESERVE) await pause(client, row.id, "balance");
+      else if (await this.availableCredits(client, row.owner_id) < TURN_RESERVE) await pause(client, row.id, "balance");
       else {
         const claim = randomUUID();
-        await client.query(`UPDATE arena.practice_games SET claim_id = $2, claim_until = clock_timestamp() + interval '45 seconds',
-          reserved_micros = $3, bot_ready = false WHERE id = $1`, [row.id, claim, TURN_RESERVE]);
+        await client.query(`UPDATE arena.practice_games SET claim_id = $2,
+          claim_until = CASE WHEN NOT bedrock THEN clock_timestamp() + interval '45 seconds' END,
+          bedrock_claim_until = CASE WHEN bedrock THEN clock_timestamp() + interval '45 seconds' END, reserved_micros = $3, bot_ready = false WHERE id = $1`, [row.id, claim, TURN_RESERVE]);
         return { row, claim, options };
       }
       return true;
@@ -270,17 +284,22 @@ export class Practice {
 
     const { row, claim, options } = work;
     const { hand, tricks, ...position } = seatView(row.state, row.state.actor);
-    let response: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
+    let response: Awaited<ReturnType<BedrockChoice>> | undefined;
     try {
       const observation = {
         position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-4),
         options: options.map(option => "cards" in option ? { type: option.type, cards: option.cards.map(cardFace) } : option),
       };
-      const model = timedGatewayModel(row.model!);
-      const turn = usesModelConversation(model) ? { previous: row.state.modelConversations?.[row.state.actor], tricks } : undefined;
-      response = await this.choose(model, this.gatewayKey!, BENCHMARK_RULES, observation,
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, turn ? row.id + ":" + row.state.actor : row.id,
-        COMPACT_TIMED_INFERENCE, turn);
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+      const memory = { previous: row.state.modelConversations?.[row.state.actor], tricks };
+      if (row.bedrock) {
+        response = await this.bedrock!(row.model!, observation, timeout, memory);
+      } else {
+        const model = timedGatewayModel(row.model!);
+        const turn = usesModelConversation(model) ? memory : undefined;
+        response = await this.choose(model, this.gatewayKey!, BENCHMARK_RULES, observation,
+          timeout, undefined, turn ? row.id + ":" + row.state.actor : row.id, COMPACT_TIMED_INFERENCE, turn);
+      }
     } catch {
       // Keep the table paused for an explicit retry if the provider did not return a usable move.
     }

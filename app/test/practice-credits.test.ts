@@ -184,6 +184,39 @@ test("practice and prepaid credits protect owner access, restore existing runner
     assert.equal(await credits.balance(owner.id), 20_000_000 - providerCalls * 12_500);
     await practice.end(owner.id, billed.id);
     assert.ok(!Object.hasOwn(await game(billed.id), "modelConversations"));
+    const providerCallsBeforeBedrock = providerCalls;
+    let bedrockCalls = 0;
+    const migrated = new Practice(pool, key, "isolated-gateway-fixture", choose, async (model, input) => {
+      assert.equal(model, "openai/gpt-6-luna");
+      assert.ok(input.options.length > 1);
+      bedrockCalls++;
+      return { index: 0, cost: 0.01, metered: true };
+    });
+    assert.ok(migrated.models.every(model => model.lab !== "Google"));
+    const bedrockTable = await migrated.create(owner.id, randomUUID(), null, "openai/gpt-6-luna");
+    const before = await credits.balance(owner.id);
+    const previous = process.env.ARENA_TEST_PREVIOUS_SERVER;
+    if (previous) {
+      const legacy = await startLocalServer(key, previous, origin);
+      try {
+        await delay(1200);
+        const row = await pool.query("SELECT version, problem, bot_ready, claim_until FROM arena.practice_games WHERE id = $1", [bedrockTable.id]);
+        assert.deepEqual(row.rows[0], { version: bedrockTable.version, problem: null, bot_ready: false, claim_until: null });
+      } finally {
+        await legacy.stop();
+      }
+    }
+    for (let turn = 0; turn < 8 && !bedrockCalls; turn++) {
+      const view = await migrated.view(owner.id, bedrockTable.id);
+      if (view.canPlay) await migrated.move(bedrockTable.id, { owner: owner.id }, {
+        submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(bedrockTable.id)),
+      });
+      else await migrated.step(true, signal);
+    }
+    assert.equal(bedrockCalls, 1);
+    assert.equal(providerCalls, providerCallsBeforeBedrock);
+    assert.equal(await credits.balance(owner.id), before - 12_500);
+    await migrated.end(owner.id, bedrockTable.id);
   } finally {
     await server.stop();
     await pool.end();

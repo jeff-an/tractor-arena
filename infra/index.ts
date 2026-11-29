@@ -229,6 +229,45 @@ new aws.iam.RolePolicy("arena-app-database-secret", {
   })),
 });
 
+const inferenceRole = new aws.iam.Role("arena-hosted-inference", {
+  assumeRolePolicy: role.arn.apply(hostArn => JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Principal: { AWS: hostArn }, Action: "sts:AssumeRole" }],
+  })),
+  tags,
+});
+new aws.iam.RolePolicy("arena-assume-hosted-inference", {
+  role: role.name,
+  policy: inferenceRole.arn.apply(inferenceArn => JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Action: "sts:AssumeRole", Resource: inferenceArn }],
+  })),
+});
+
+const bedrockModels = ["openai.gpt-6-luna", "openai.gpt-6.2-sol", "anthropic.claude-sonnet-5-5", "anthropic.claude-opus-5-5"];
+const bedrockRegion = new pulumi.Config("aws").require("region");
+const bedrockDestinations = ["us-east-1", "us-east-2", "us-west-2"];
+new aws.iam.RolePolicy("arena-invoke-hosted-models", {
+  role: inferenceRole.name,
+  policy: aws.getCallerIdentityOutput().accountId.apply(account => {
+    const profileArn = (model: string) => `arn:aws:bedrock:${bedrockRegion}:${account}:inference-profile/us.${model}`;
+    return JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        { Effect: "Allow", Action: "bedrock:InvokeModel", Resource: bedrockModels.map(profileArn) },
+        ...bedrockModels.map(model => ({
+          Effect: "Allow",
+          Action: "bedrock:InvokeModel",
+          Resource: bedrockDestinations.map(region => `arn:aws:bedrock:${region}::foundation-model/${model}`),
+          Condition: { StringEquals: { "bedrock:InferenceProfileArn": profileArn(model) } },
+        })),
+      ],
+    });
+  }),
+});
+
+export const hostedInferenceRoleArn = inferenceRole.arn;
+
 const profile = new aws.iam.InstanceProfile("arena-host-profile", {
   role: role.name,
   tags,

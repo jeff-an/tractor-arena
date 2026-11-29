@@ -7,6 +7,7 @@ revision=${1:?Specify a full Git commit SHA}
 database_host=${2:?Specify the private RDS host}
 secret_arn=${3:?Specify the runtime database secret ARN}
 region=${4:-us-west-2}
+inference_role=${5:-}
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 [[ "$database_host" =~ ^[a-z0-9.-]+\.rds\.amazonaws\.com$ ]]
 [[ "$region" =~ ^[a-z0-9-]+$ ]]
@@ -89,6 +90,45 @@ for setting in STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET ARENA_HOSTED_GATEWAY_KEY;
     optional_credentials+=$'\n'"Environment=${setting}_FILE=%d/$credential"
   fi
 done
+if [[ -n "$inference_role" ]]; then
+  [[ "$inference_role" =~ ^arn:aws:iam::[0-9]{12}:role/arena-hosted-inference-[a-f0-9]+$ ]]
+  install -d -m 0755 /usr/local/libexec
+  install -m 0700 "$release/infra/refresh-bedrock-credentials.sh" /usr/local/libexec/tractor-arena-refresh-bedrock
+  cat > "$scratch/tractor-arena-bedrock-credentials.service" <<BEDROCK_SERVICE
+[Unit]
+Description=Refresh scoped Tractor Arena Bedrock role credentials
+After=network-online.target
+
+[Service]
+Type=oneshot
+RuntimeDirectory=tractor-arena-bedrock
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/libexec/tractor-arena-refresh-bedrock $inference_role $region $run_user
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+BEDROCK_SERVICE
+  cat > "$scratch/tractor-arena-bedrock-credentials.timer" <<'BEDROCK_TIMER'
+[Unit]
+Description=Refresh Tractor Arena Bedrock role credentials periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+BEDROCK_TIMER
+  install -m 0644 "$scratch/tractor-arena-bedrock-credentials.service" /etc/systemd/system/tractor-arena-bedrock-credentials.service
+  install -m 0644 "$scratch/tractor-arena-bedrock-credentials.timer" /etc/systemd/system/tractor-arena-bedrock-credentials.timer
+  systemctl daemon-reload
+  systemctl start tractor-arena-bedrock-credentials.service
+  systemctl enable --now tractor-arena-bedrock-credentials.timer
+  optional_credentials+=$'\n'"Environment=ARENA_HOSTED_BEDROCK_REGION=$region"
+  optional_credentials+=$'\n'"Environment=ARENA_BEDROCK_CREDENTIALS_FILE=/run/tractor-arena-bedrock/credentials.json"
+fi
 cat > "$scratch/tractor-arena-app.service" <<SYSTEMD
 [Unit]
 Description=Tractor Arena headless API
