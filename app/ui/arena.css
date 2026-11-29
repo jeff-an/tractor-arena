@@ -108,17 +108,23 @@ button:disabled { cursor: wait; opacity: .65; }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
   color: var(--ink);
   text-decoration: none;
 }
-.brand-mark { display: block; flex: none; width: 34px; height: 34px; color: var(--green); }
 .brand-wordmark {
   display: block;
   font: 670 clamp(24px, 3.25vw, 30px)/1 var(--heading);
   letter-spacing: -.05em;
   white-space: nowrap;
   padding-inline-end: 4px;
+}
+.brand-letter {
+  width: auto;
+  height: .73em;
+  height: 1cap;
+  margin-inline: .025em;
+  color: var(--green);
+  vertical-align: baseline;
 }
 .site-nav { display: flex; align-items: stretch; align-self: stretch; gap: clamp(18px, 3.1vw, 38px); }
 .site-nav a {
@@ -364,7 +370,6 @@ code { font-family: var(--mono); }
 @media (max-width: 650px) {
   .header-inner { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; gap: 0; }
   .brand { padding-block: 10px; justify-self: start; }
-  .brand-mark { width: 30px; height: 30px; }
   .site-nav { justify-content: space-between; gap: 6px 13px; min-height: 39px; flex-wrap: wrap; }
   .site-nav a { justify-content: flex-start; min-height: 39px; padding-inline: 0; font-size: 13px; }
 }
