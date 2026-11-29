@@ -48,7 +48,7 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.equal(asset.status, 200);
       assert.ok((await asset.text()).length > 0);
     }
-    for (const name of ["geist-latin.woff2", "newsreader-latin.woff2"]) {
+    for (const name of ["geist-latin.woff2", "newsreader-latin.woff2", "instrument-serif-italic-latin.woff2"]) {
       const font = await fetch(server.base + "/arena-assets/" + name);
       assert.equal(font.status, 200);
       assert.equal(font.headers.get("content-type"), "font/woff2");

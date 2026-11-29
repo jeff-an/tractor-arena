@@ -1,8 +1,12 @@
 :root:has(.model-leaderboard) {
   --leaderboard-grid-line: color-mix(in srgb, var(--line) 32%, transparent);
+  --leaderboard-warm: color-mix(in srgb, var(--gold-ink) 10%, transparent);
   background-image: linear-gradient(to right, var(--leaderboard-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--leaderboard-grid-line) 1px, transparent 1px);
-  background-size: 24px 24px;
+    linear-gradient(to bottom, var(--leaderboard-grid-line) 1px, transparent 1px),
+    radial-gradient(ellipse 65% 540px at 86% 120px, var(--wash), transparent),
+    radial-gradient(ellipse 70% 540px at 7% 74%, var(--leaderboard-warm), transparent);
+  background-size: 24px 24px, 24px 24px, auto, auto;
+  background-repeat: repeat, repeat, no-repeat, no-repeat;
 }
 body:has(.model-leaderboard) {
   position: relative;
@@ -17,6 +21,29 @@ body:has(.model-leaderboard)::before {
   background: radial-gradient(ellipse closest-side, var(--wash), transparent);
   opacity: .48;
   pointer-events: none;
+}
+.arena-pointer-light {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.arena-pointer-light::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: min(54vw, 520px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, color-mix(in srgb, var(--green) 24%, transparent), transparent);
+  transform: translate3d(calc(var(--spotlight-x, 0px) - 50%), calc(var(--spotlight-y, 0px) - 50%), 0);
+}
+.arena-pointer-light.is-tracking { opacity: 1; }
+@media (hover: none), (prefers-reduced-motion: reduce) {
+  .arena-pointer-light { display: none; }
 }
 .model-leaderboard {
   --plot-green: #66d5a7;
@@ -501,12 +528,24 @@ body:has(.model-leaderboard)::before {
 .frontier-callouts strong { font-weight: 720; overflow-wrap: anywhere; }
 
 .arena-story {
+  position: relative;
+  isolation: isolate;
   display: grid;
   gap: clamp(20px, 4vw, 44px);
   margin-block: clamp(38px, 7vw, 88px);
   padding: clamp(22px, 4.5vw, 54px);
   border-block: 1px solid var(--line);
-  background: radial-gradient(ellipse at 0 0, var(--wash), transparent 62%);
+  background: linear-gradient(120deg, var(--wash), transparent 54%, var(--leaderboard-warm));
+}
+.arena-story::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: repeating-radial-gradient(ellipse 220px 130px at 100% 0, transparent 0 18px,
+    color-mix(in srgb, var(--gold-ink) 18%, transparent) 19px 20px);
+  mask-image: radial-gradient(ellipse 65% 95% at 100% 0, #000, transparent 85%);
 }
 .arena-story-intro h2 {
   max-width: 22ch;

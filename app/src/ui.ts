@@ -15,6 +15,7 @@ const files = {
   "bricolage-latin.woff2": "font/woff2",
   "geist-latin.woff2": "font/woff2",
   "newsreader-latin.woff2": "font/woff2",
+  "instrument-serif-italic-latin.woff2": "font/woff2",
 };
 const assets = new Map(Object.entries(files).map(([file, type]) => [
   file, { type, contents: readFileSync(new URL("../../ui/" + file, import.meta.url)) },

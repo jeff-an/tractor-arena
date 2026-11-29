@@ -13,6 +13,13 @@
   font-weight: 600;
   font-display: swap;
 }
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("/arena-assets/instrument-serif-italic-latin.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+}
 
 :root {
   color-scheme: dark;
@@ -114,7 +121,13 @@ button:disabled { cursor: wait; opacity: .65; }
   text-decoration: none;
 }
 .brand-mark { display: block; flex: none; width: 34px; height: 34px; color: var(--green); }
-.brand-wordmark { display: block; width: clamp(170px, 22vw, 188px); height: auto; }
+.brand-wordmark {
+  display: block;
+  font: italic 400 clamp(35px, 4vw, 42px)/1 "Instrument Serif", Georgia, serif;
+  letter-spacing: -.018em;
+  white-space: nowrap;
+  padding-inline-end: 4px;
+}
 .site-nav { display: flex; align-items: stretch; align-self: stretch; gap: clamp(18px, 3.1vw, 38px); }
 .site-nav a {
   display: flex;

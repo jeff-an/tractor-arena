@@ -622,11 +622,34 @@ function heroHand() {
   return hand;
 }
 
+function addBackgroundSpotlight(main) {
+  if (!matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)").matches) return;
+  const light = element("div", { class: "arena-pointer-light", "aria-hidden": "true" });
+  main.prepend(light);
+  let frame = 0;
+  function hide() {
+    cancelAnimationFrame(frame);
+    light.classList.remove("is-tracking");
+  }
+  window.addEventListener("pointermove", event => {
+    if (event.pointerType === "touch") return;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      light.style.setProperty("--spotlight-x", event.clientX + "px");
+      light.style.setProperty("--spotlight-y", event.clientY + "px");
+      light.classList.add("is-tracking");
+    });
+  }, { passive: true });
+  document.documentElement.addEventListener("pointerleave", hide);
+  window.addEventListener("blur", hide);
+}
+
 export async function leaderboard({ main, screen, request }) {
   screen("Leaderboard", "", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
   main.classList.add("model-leaderboard");
   const hero = main.querySelector(".hero");
   hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children), heroHand());
+  addBackgroundSpotlight(main);
   const url = new URL(location.href);
   const requested = url.searchParams.get("mode");
   const mode = Object.hasOwn(formats, requested) ? requested : "quick";
