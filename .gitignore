@@ -1,9 +1,6 @@
 node_modules/
-app/dist/
+dist/
 .env
 .env.*
-!.env.example
-.pulumi/
 *.pem
 *.key
-client_secret_*.json

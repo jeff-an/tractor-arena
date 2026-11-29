@@ -1,7 +1,0 @@
-config:
-  aws:region: us-west-2
-  tractor-arena:amiId: ami-04a40498014ca416b
-  tractor-arena:domain: tractorarena.ai
-  tractor-arena:secondaryAvailabilityZone: us-west-2a
-  tractor-arena:enableHttps: "true"
-  tractor-arena:databaseIdentifier: arena-databaseed11b8a
