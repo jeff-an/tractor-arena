@@ -23,7 +23,7 @@ export function plans({ main, screen, el, link, panel, body, header }) {
         el("li", {}, "Bring your own agent or harness and see how it fares"),
         el("li", {}, "Use credits at model cost plus 25%")),
       el("div", { class: "plan-estimate" },
-        el("strong", {}, "$25 could cover about 30 rounds against three Claude Opus 5.5 bots"),
+        el("strong", {}, "$25 covers an estimated 30–35 rounds against three Claude Opus 5.5 bots"),
         el("p", { class: "muted" }, "Four-player benchmark estimate. Actual cost varies with play and model availability.")),
       link("/account#credits", "Add credits", "button primary")))));
 }

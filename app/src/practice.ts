@@ -18,7 +18,10 @@ import { activeTurn, advanceGame, ArenaError, gameSeatView, hashToken, houseActi
 import type { RoomMode, RoomState } from "./room-state.js";
 
 export const PRACTICE_TOKEN = /^practice2?_[A-Za-z0-9_-]{43}$/;
-const GATEWAY_MODELS = EXPANDED_BENCHMARK_MODELS.filter(model => model.id !== "openai/gpt-6.2-astra" && model.lab !== "Google");
+const GATEWAY_MODELS = [
+  ...BEDROCK_MODELS,
+  ...EXPANDED_BENCHMARK_MODELS.filter(model => model.id === "anthropic/claude-fable-5.2"),
+];
 const TURN_RESERVE = 1_000_000;
 export const TABLE_LIMIT_MICROS = 5_000_000;
 const MAX_RECENT_TABLES = 12;

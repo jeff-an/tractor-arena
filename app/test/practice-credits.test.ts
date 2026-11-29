@@ -143,6 +143,7 @@ test("practice and prepaid credits protect owner access, restore existing runner
     } })).status, 200);
     await practice.end(owner.id, runner.id);
     await server.stop();
+    assert.ok(practice.models.some(model => model.id === "anthropic/claude-sonnet-5.5"));
     await assert.rejects(() => practice.create(owner.id, randomUUID(), agent.id, hosted), { status: 402 });
 
     const session = { id: stripeSession, client_reference_id: checkoutId, metadata: { arena_topup: checkoutId },
