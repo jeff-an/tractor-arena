@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule,
-  pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
+import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
+  pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
 import type { PilotMode } from "../src/model-match-benchmark.js";
 
 for (const [mode, count, protocol] of [
@@ -10,6 +10,7 @@ for (const [mode, count, protocol] of [
   ["friends-full", 5, PILOT_PROTOCOLS["friends-full"]],
   ["friends", 5, FRIENDS_CLAUDE_PROTOCOL],
   ["friends", 15, FRIENDS_CROSSOVER_PROTOCOL],
+  ["friends", 15, FRIENDS_BALANCED_PROTOCOL],
 ] as const satisfies readonly [PilotMode, number, string][]) {
   test(protocol + " replays scored games with all seats rotated", () => {
     const seed = "23".repeat(32);
@@ -57,6 +58,13 @@ for (const [mode, count, protocol] of [
       for (const id of ["anthropic/claude-fable-5.2", "openai/gpt-6-luna"]) {
         assert.equal(board.entries.find(model => model.modelId === id)?.matches, count);
       }
+    }
+    if (protocol === FRIENDS_BALANCED_PROTOCOL) {
+      const matches = Object.fromEntries(board.entries.map(entry => [entry.modelId, entry.matches]));
+      assert.deepEqual(matches, {
+        "anthropic/claude-fable-5.2": 15, "anthropic/claude-opus-5.5": 15, "google/gemini-4-hydrogen": 15,
+        "openai/gpt-6.2-astra": 10, "openai/gpt-6-luna": 10, "openai/gpt-6.2-sol": 5, "google/gemini-4-carbon": 5,
+      });
     }
     matches[0].picks[0] = -2;
     assert.throws(() => scorePilot({ protocol, seed, matches }), /legal shortlist/);

@@ -19,7 +19,9 @@ export const PILOT_PROTOCOLS = {
 export type PilotMode = keyof typeof PILOT_PROTOCOLS;
 export const FRIENDS_CLAUDE_PROTOCOL = "tractor-model-friends-v2";
 export const FRIENDS_CROSSOVER_PROTOCOL = "tractor-model-friends-v3";
-export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL];
+export const FRIENDS_BALANCED_PROTOCOL = "tractor-model-friends-v4";
+export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOCOL,
+  FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_BALANCED_PROTOCOL];
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[] };
@@ -29,6 +31,7 @@ const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carb
 const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
   "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "google/gemini-4-carbon"];
 const crossoverModels = ["anthropic/claude-fable-5.2", "openai/gpt-6-luna"];
+const comparisonModels = ["anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "google/gemini-4-hydrogen"];
 export const MAX_PILOT_ACTIONS = 25_000;
 
 export function pilotMode(protocol: string): PilotMode | undefined {
@@ -39,7 +42,8 @@ export function pilotMode(protocol: string): PilotMode | undefined {
 export function pilotSchedule(mode: PilotMode, seed: string, count: number, protocol: string = PILOT_PROTOCOLS[mode]) {
   const seats = mode === "full" ? SEATS : FRIENDS_SEATS;
   if (pilotMode(protocol) !== mode || !/^[a-f0-9]{64}$/.test(seed) || !Number.isSafeInteger(count) ||
-      count < seats.length || count > 30 || count % (mode === "full" ? 12 : seats.length) !== 0) {
+      count < seats.length || count > 30 || count % (mode === "full" ? 12 : seats.length) !== 0 ||
+      (protocol === FRIENDS_BALANCED_PROTOCOL && count !== 15)) {
     throw new Error("Complete pilot blocks must rotate through every seat.");
   }
   const [a, b, c, d] = shuffled(roster.slice(0, 4), randomSource(seed + ":partnerships"));
@@ -49,9 +53,14 @@ export function pilotSchedule(mode: PilotMode, seed: string, count: number, prot
   const peers = protocol === FRIENDS_CROSSOVER_PROTOCOL
     ? shuffled([...new Set([...roster, ...claudeRoster])].filter(id => !crossoverModels.includes(id)),
       randomSource(seed + ":lineups")) : [];
+  const [extraA, extraB] = shuffled(["openai/gpt-6.2-sol", "google/gemini-4-carbon"], randomSource(seed + ":extras"));
+  const astra = "openai/gpt-6.2-astra";
+  const luna = "openai/gpt-6-luna";
+  const balancedLineups = shuffled([[astra, luna], [astra, extraA], [luna, extraB]], randomSource(seed + ":comparison"));
   return Array.from({ length: count / seats.length }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":pilot:" + block).digest("hex");
-    const lineup = peers.length ? [...crossoverModels, ...Array.from({ length: 3 }, (_, offset) =>
+    const lineup = protocol === FRIENDS_BALANCED_PROTOCOL ? [...comparisonModels, ...balancedLineups[block]]
+      : peers.length ? [...crossoverModels, ...Array.from({ length: 3 }, (_, offset) =>
       peers[(block * 3 + offset) % peers.length])] : friendsRoster;
     const models = mode === "full" ? partnerships[block % partnerships.length]
       : shuffled(lineup, randomSource(deck + ":seats"));
