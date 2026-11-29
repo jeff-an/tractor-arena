@@ -37,7 +37,7 @@ function plotPosition(graph, event) {
   return matrix && new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
 }
 
-function revealOnScroll(target) {
+function revealOnScroll(target, lifetime) {
   if (!("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     return () => {};
   }
@@ -50,7 +50,14 @@ function revealOnScroll(target) {
   }, { threshold: 0.2 });
   target.classList.add("awaiting-reveal");
   observer.observe(target);
+  lifetime?.addEventListener("abort", () => observer.disconnect(), { once: true });
   return reveal;
+}
+
+function observeSize(target, draw, lifetime) {
+  const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width, entry.contentRect.height));
+  observer.observe(target);
+  lifetime.addEventListener("abort", () => observer.disconnect(), { once: true });
 }
 
 function crosshair() {
@@ -105,7 +112,7 @@ function ratingAt(point, id) {
   return Number.isFinite(rating) ? displayedRating(rating) : undefined;
 }
 
-function ratingSnapshot(entries, colors) {
+function ratingSnapshot(entries, colors, lifetime) {
   const ordered = [...entries].sort((a, b) => a.rank - b.rank);
   const baseline = 1500;
   const { bottom, top, ticks } = axis([baseline, ...ordered.map(model => model.rating)]);
@@ -158,15 +165,14 @@ function ratingSnapshot(entries, colors) {
         vector("circle", { cx: scale(rating, width), cy: 19, r: 5.5, class: "snapshot-dot" }));
     }
   };
-  const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width));
-  observer.observe(tickGraph.parentElement);
+  observeSize(tickGraph.parentElement, draw, lifetime);
   return snapshot;
 }
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
-function frontierChart(entries, measurements, colors, metric, playUnit) {
+function frontierChart(entries, measurements, colors, metric, playUnit, lifetime) {
   const isCost = metric === "cost";
   const metricName = isCost ? "Cost" : "Decision time";
   const unit = isCost ? value => dollars.format(value) : value => seconds.format(value) + "s";
@@ -310,8 +316,7 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
     guides.move(position, frame);
   });
   graph.addEventListener("pointerleave", guides.hide);
-  const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width));
-  observer.observe(plot);
+  observeSize(plot, draw, lifetime);
   return region;
 }
 
@@ -334,7 +339,7 @@ function smoothTrace(points) {
   }).join("");
 }
 
-function ratingChart(entries, history, colors) {
+function ratingChart(entries, history, colors, lifetime) {
   const ordered = [...history].sort((a, b) => a.round - b.round);
   const samples = ordered.filter(point => entries.some(model => ratingAt(point, model.modelId) !== undefined));
   const models = entries.filter(model => samples.some(point => ratingAt(point, model.modelId) !== undefined));
@@ -347,15 +352,11 @@ function ratingChart(entries, history, colors) {
     return section;
   }
 
-  const modelPicker = element("select", { "aria-label": "Model for rating history" },
-    element("option", { value: "" }, "All models"),
-    ...models.map(model => element("option", { value: model.modelId }, modelLabel(model))));
-  head.append(element("div", { class: "model-chart-picker" }, modelPicker));
   const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history" });
   const graph = vector("svg", { "aria-hidden": "true", focusable: "false" });
   plot.append(graph);
   const moment = element("span", { class: "model-chart-moment" });
-  const labels = element("dl", { class: "model-history-legend", "aria-label": "Model ratings" });
+  const labels = element("div", { class: "model-history-legend", role: "group", "aria-label": "Highlight a model" });
   const cursor = vector("g", { class: "model-history-cursor" });
   const series = vector("g", { class: "model-history-lines" });
   const axes = vector("g");
@@ -368,27 +369,30 @@ function ratingChart(entries, history, colors) {
   const readouts = new Map();
   const latest = samples.length - 1;
   let selected = latest;
+  let highlight;
   let frame;
 
   for (const model of models) {
-    const value = element("dd", { class: "model-chart-value" });
-    const row = element("div", { class: "model-history-reading " + seriesClass(colors.get(model.modelId)) },
-      element("dt", {}, element("span", { class: "model-series-line", "aria-hidden": "true" }),
+    const value = element("span", { class: "model-chart-value" });
+    const row = element("button", { type: "button", "aria-pressed": "false",
+      class: "model-history-reading " + seriesClass(colors.get(model.modelId)) },
+      element("span", { class: "model-history-name" }, element("span", { class: "model-series-line", "aria-hidden": "true" }),
         element("span", {}, modelLabel(model))), value);
+    row.addEventListener("click", () => {
+      highlight = highlight === model.modelId ? undefined : model.modelId;
+      finishDraw();
+      renderSeries();
+      select(selected);
+    });
     readouts.set(model.modelId, { row, value });
     labels.append(row);
   }
 
-  const resetReveal = revealOnScroll(plot);
+  const resetReveal = revealOnScroll(plot, lifetime);
   const finishDraw = () => {
     resetReveal();
     plot.classList.add("skip-reveal");
   };
-  modelPicker.addEventListener("change", () => {
-    finishDraw();
-    renderSeries();
-    select(selected);
-  });
   const x = round => firstRound === lastRound ? (frame.left + frame.right) / 2
     : frame.left + (round - firstRound) / (lastRound - firstRound) * (frame.right - frame.left);
   const y = rating => frame.bottom - (rating - bottom) / (top - bottom) * (frame.bottom - frame.top);
@@ -399,14 +403,14 @@ function ratingChart(entries, history, colors) {
     const period = selected === latest ? "Latest ratings" : selected === 0 ? "Starting ratings" : "Historical ratings";
     moment.textContent = period;
     const summary = [];
-    const highlight = modelPicker.value;
     for (const model of models) {
       const { row, value } = readouts.get(model.modelId);
-      row.hidden = Boolean(highlight && highlight !== model.modelId);
-      if (row.hidden) continue;
+      row.setAttribute("aria-pressed", String(highlight === model.modelId));
       const rating = ratingAt(point, model.modelId);
       value.textContent = rating === undefined ? "—" : ratingNumber.format(rating);
-      summary.push(modelLabel(model) + " " + (rating === undefined ? "unrated" : value.textContent));
+      if (!highlight || highlight === model.modelId) {
+        summary.push(modelLabel(model) + " " + (rating === undefined ? "unrated" : value.textContent));
+      }
     }
     if (latest > 0) {
       plot.setAttribute("aria-valuenow", (point.round - firstRound) / (lastRound - firstRound) * 100);
@@ -429,7 +433,6 @@ function ratingChart(entries, history, colors) {
 
   function renderSeries() {
     if (!frame) return;
-    const highlight = modelPicker.value;
     const stack = highlight ? [...models.filter(model => model.modelId !== highlight),
       models.find(model => model.modelId === highlight)] : models;
     series.replaceChildren(...stack.map(model => {
@@ -504,8 +507,7 @@ function ratingChart(entries, history, colors) {
   } else {
     plot.setAttribute("role", "img");
   }
-  const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width, entry.contentRect.height));
-  observer.observe(plot);
+  observeSize(plot, draw, lifetime);
   select(selected);
   section.append(element("div", { class: "model-chart-body" }, plot,
     element("div", { class: "model-chart-caption" }, moment,
@@ -585,7 +587,7 @@ function standings(entries, colors) {
 function arenaStory() {
   const section = element("section", { class: "arena-story", "aria-labelledby": "arena-story-heading" },
     element("div", { class: "arena-story-intro" },
-      element("h2", { id: "arena-story-heading" }, "Ever wonder if you played optimally?"),
+      element("h2", { id: "arena-story-heading" }, "Ever wonder if you play optimally?"),
       element("p", {}, "We put frontier AI models at the same Tractor tables and measure how well they play. Let the agents sit through the endless Jack-downs.")),
     element("div", { class: "arena-story-values" },
       element("div", {},
@@ -643,35 +645,6 @@ function heroHand() {
     ...faces.map(face => element("span", { class: "tractor-card" },
       element("span", { class: "tractor-card-turn" },
         element("span", { class: "tractor-card-face tractor-card-back" }), face))));
-  const toggle = element("button", { type: "button", class: "tractor-hand-control", "aria-label": "Pause card animation" }, "Ⅱ");
-  const illustration = element("div", { class: "tractor-illustration" }, hand, toggle);
-  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  let visible = !("IntersectionObserver" in window);
-  let paused = false;
-
-  function syncAnimation() {
-    hand.classList.toggle("is-paused", paused || !visible || document.hidden);
-  }
-
-  toggle.addEventListener("click", () => {
-    paused = !paused;
-    toggle.setAttribute("aria-label", paused ? "Resume card animation" : "Pause card animation");
-    toggle.toggleAttribute("data-paused", paused);
-    toggle.textContent = paused ? "▶" : "Ⅱ";
-    syncAnimation();
-  });
-  const updateMotionPreference = () => { toggle.hidden = reducedMotion.matches; };
-  reducedMotion.addEventListener("change", updateMotionPreference);
-  updateMotionPreference();
-  if ("IntersectionObserver" in window) {
-    new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      syncAnimation();
-    }).observe(hand);
-  }
-  document.addEventListener("visibilitychange", syncAnimation);
-  syncAnimation();
-
   hand.lastElementChild.firstElementChild.addEventListener("animationiteration", event => {
     if (event.animationName !== "arena-card-cycle") return;
     // The latest flip starts its next cycle while the whole hand is still face down.
@@ -682,7 +655,7 @@ function heroHand() {
       drawCardFace(face, cardRanks[card % cardRanks.length], cardSuits[Math.floor(card / cardRanks.length)]);
     }
   });
-  return illustration;
+  return hand;
 }
 
 function addBackgroundSpotlight(main) {
@@ -713,26 +686,54 @@ export async function leaderboard({ main, screen, request }) {
   const hero = main.querySelector(".hero");
   hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children), heroHand());
   addBackgroundSpotlight(main);
-  const url = new URL(location.href);
-  const requested = url.searchParams.get("mode");
-  const mode = Object.hasOwn(formats, requested) ? requested : "quick";
-  const playUnit = mode.endsWith("full") ? "match" : "round";
-  const select = element("select", { "aria-label": "Benchmark format" },
-    ...Object.entries(formats).filter(([key]) => !key.endsWith("full") || key === mode)
-      .map(([key, name]) => element("option", { value: key,
-        ...(key === mode ? { selected: "" } : {}) }, name)));
-  select.addEventListener("change", () => {
-    location.assign(select.value === "quick" ? "/leaderboard" : "/leaderboard?mode=" + select.value);
-  });
+  function modeFromUrl() {
+    const requested = new URL(location.href).searchParams.get("mode");
+    return Object.hasOwn(formats, requested) ? requested : "quick";
+  }
+  const select = element("select", { "aria-label": "Benchmark format" });
+  const metrics = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Performance chart metric" });
+  const status = element("span", { class: "model-sr-only", role: "status" });
   const content = element("div", { class: "model-rating-content" });
-  const heading = element("h2", { id: "model-rating-heading" }, "Current ratings");
-  const chart = element("section", { class: "model-chart panel", "aria-labelledby": "model-rating-heading" },
-    element("div", { class: "model-chart-head" }, heading, element("div", { class: "model-chart-picker" }, select)),
+  const chart = element("section", { class: "model-chart panel", "aria-label": "Current model performance" },
+    element("div", { class: "model-chart-head model-rating-toolbar" }, metrics,
+      element("div", { class: "model-chart-picker" }, select), status),
     content);
-  main.append(chart);
-  async function load() {
+  main.append(chart, arenaStory());
+  let update = 0;
+  let preferredMetric = "cost";
+  let view;
+  let sections = [];
+
+  function clearView() {
+    view?.abort();
+    metrics.replaceChildren();
+    chart.removeAttribute("title");
+    for (const section of sections) section.remove();
+    sections = [];
+  }
+
+  function switchMode(mode) {
+    const url = new URL(location.href);
+    if (mode === "quick") url.searchParams.delete("mode");
+    else url.searchParams.set("mode", mode);
+    window.history.pushState(null, "", url);
+    void load(mode);
+  }
+  select.addEventListener("change", () => switchMode(select.value));
+  window.addEventListener("popstate", () => {
+    const mode = modeFromUrl();
+    if (mode !== select.value) void load(mode);
+  });
+
+  async function load(mode) {
+    const requestNumber = ++update;
+    const playUnit = mode.endsWith("full") ? "match" : "round";
+    select.replaceChildren(...Object.entries(formats).filter(([key]) => !key.endsWith("full") || key === mode)
+      .map(([key, name]) => element("option", { value: key }, name)));
+    select.value = mode;
     content.setAttribute("aria-busy", "true");
-    content.replaceChildren(element("div", { class: "model-chart-state", role: "status" }, "Loading ratings…"));
+    status.textContent = "Loading " + formats[mode] + " ratings.";
+    if (!content.firstChild) content.append(element("div", { class: "model-chart-state" }, "Loading ratings…"));
     try {
       const { entries: rows, history, requestedReasoningEffort, reasoningEfforts, measurements = [], pilot } =
         await request("/v1/models/standings?time=turn&variants=1&pilot=1&mode=" + mode)
@@ -740,6 +741,10 @@ export async function leaderboard({ main, screen, request }) {
           if (error.status !== 404) throw error;
           return request("/v1/models/leaderboard?mode=" + mode);
         });
+      if (requestNumber !== update) return;
+      clearView();
+      view = new AbortController();
+      const lifetime = view.signal;
       const entries = rows.map(model => ({
         ...model, rating: displayedRating(model.rating),
         effort: reasoningEfforts?.[model.modelId] ?? requestedReasoningEffort,
@@ -748,10 +753,8 @@ export async function leaderboard({ main, screen, request }) {
         .map((model, index) => [model.modelId, index]));
       if (entries.length) {
         const measured = new Map(measurements.map(item => [item.modelId, item]));
-        const withMeasurements = entries.filter(model => measured.has(model.modelId));
-        const hasFrontier = withMeasurements.length >= 2;
-        if (hasFrontier) {
-          const controls = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Performance chart metric" });
+        const withMeasurements = entries.filter(model => Number.isFinite(measured.get(model.modelId)?.medianCost));
+        if (withMeasurements.length >= 2) {
           const panels = new Map();
           const canShowTime = withMeasurements.filter(model =>
             Number.isFinite(measured.get(model.modelId).averageTurnSeconds)).length >= 2;
@@ -760,40 +763,47 @@ export async function leaderboard({ main, screen, request }) {
             const control = element("button", { type: "button", "aria-pressed": "false" }, label);
             const panel = element("div", { hidden: "" });
             panels.set(kind, { control, panel });
-            controls.append(control);
-            control.addEventListener("click", () => show(kind));
+            metrics.append(control);
+            control.addEventListener("click", () => {
+              preferredMetric = kind;
+              show(kind);
+            });
           }
           function show(kind) {
-            heading.textContent = kind === "cost" ? "Rating vs. cost" : "Rating vs. turn time";
             for (const [id, { control, panel }] of panels) {
               control.setAttribute("aria-pressed", String(kind === id));
               panel.hidden = kind !== id;
             }
             const { panel } = panels.get(kind);
-            if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind, playUnit));
+            if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind, playUnit, lifetime));
           }
-          content.replaceChildren(controls, ...[...panels.values()].map(({ panel }) => panel));
-          show("cost");
+          content.replaceChildren(...[...panels.values()].map(({ panel }) => panel));
+          show(panels.has(preferredMetric) ? preferredMetric : "cost");
         } else {
-          content.replaceChildren(ratingSnapshot(entries, colors));
+          content.replaceChildren(ratingSnapshot(entries, colors, lifetime));
         }
-        if (pilot?.fallbackTurns) heading.title = integer.format(pilot.fallbackTurns) + " of " +
+        if (pilot?.fallbackTurns) chart.title = integer.format(pilot.fallbackTurns) + " of " +
           integer.format(pilot.decisions) + " decisions used a reference move after a gateway failure";
-        main.append(arenaStory(), standings(entries, colors), ratingChart(entries, history, colors));
+        sections = [standings(entries, colors), ratingChart(entries, history, colors, lifetime)];
+        main.append(...sections);
       } else {
         content.replaceChildren(element("div", { class: "model-chart-state" },
           element("strong", {}, "No benchmark " + playUnit + "s yet"),
           element("p", {}, "Ratings appear once a benchmark for this format is published."),
           mode !== "quick" ? element("a", { href: "/leaderboard" }, "View 4-player standings") : ""));
       }
+      status.textContent = formats[mode] + " ratings loaded.";
     } catch {
+      if (requestNumber !== update) return;
+      clearView();
       const retry = element("button", { type: "button" }, "Retry");
-      retry.addEventListener("click", () => { void load(); });
+      retry.addEventListener("click", () => { void load(mode); });
       content.replaceChildren(element("div", { class: "model-chart-state", role: "status" },
         element("strong", {}, "Ratings couldn’t load"), retry));
+      status.textContent = "";
     } finally {
-      content.removeAttribute("aria-busy");
+      if (requestNumber === update) content.removeAttribute("aria-busy");
     }
   }
-  await load();
+  await load(modeFromUrl());
 }
