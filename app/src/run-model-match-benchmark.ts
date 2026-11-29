@@ -88,7 +88,7 @@ async function runMatch(index: number) {
           response = await gatewayChoice(model.gatewayId ?? model.id, key!, prompt, observation,
             AbortSignal.any([stop.signal, deadline, AbortSignal.timeout(45_000)]), model.effort);
         } catch (error) {
-          if (error instanceof Error && /HTTP (400|401|403|404)/.test(error.message)) throw error;
+          if (error instanceof Error && /HTTP 40[0-4]\b/.test(error.message)) throw error;
         } finally {
           pending -= reserve;
           if (!response?.metered) unmetered += reserve;
