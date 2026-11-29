@@ -5,7 +5,11 @@
 .plan-grid ul { padding-left: 1.25em; margin: 0 0 7px; }
 .plan-grid li + li { margin-top: 6px; }
 .plan-grid .panel + .panel { border-color: var(--green); }
-.plan-price, .credit-balance strong { font: 600 clamp(28px, 5vw, 46px)/1.1 "Newsreader", Georgia, serif; }
+.plan-price, .credit-balance strong {
+  font: 650 clamp(28px, 5vw, 46px)/1.1 var(--heading);
+  letter-spacing: -.04em;
+  font-variant-numeric: tabular-nums;
+}
 .plan-price small { font: 400 14px/1.25 var(--sans); color: var(--muted); }
 
 #credits { margin-top: 22px; }

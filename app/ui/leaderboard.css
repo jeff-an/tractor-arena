@@ -81,7 +81,7 @@ body:has(.model-leaderboard)::before {
   padding-bottom: 7px;
   margin-bottom: clamp(20px, 3vw, 32px);
 }
-.model-leaderboard .hero h1 { margin-bottom: 7px; font-size: clamp(40px, 6vw, 68px); }
+.model-leaderboard .hero h1 { margin-bottom: 8px; font-size: clamp(40px, 6vw, 68px); letter-spacing: -.05em; }
 .model-leaderboard .hero .kicker:empty { display: none; }
 .model-leaderboard .hero p:not(.kicker) {
   max-width: 44ch;
@@ -632,7 +632,7 @@ body:has(.model-leaderboard)::before {
   border-color: #d9d4c7;
   background: linear-gradient(145deg, #fffdf6, #f0ebdc);
   color: #242a26;
-  font-family: Georgia, "Times New Roman", serif;
+  font-family: var(--heading);
   line-height: 1;
 }
 .tractor-card-front.is-red { color: #a22535; }
