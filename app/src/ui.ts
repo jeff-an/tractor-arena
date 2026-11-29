@@ -11,9 +11,12 @@ const files = {
   "leaderboard.css": "text/css; charset=utf-8",
   "methodology.js": "text/javascript; charset=utf-8",
   "methodology.css": "text/css; charset=utf-8",
+  "practice.js": "text/javascript; charset=utf-8",
+  "practice.css": "text/css; charset=utf-8",
   "favicon.svg": "image/svg+xml",
   "bricolage-latin.woff2": "font/woff2",
   "geist-latin.woff2": "font/woff2",
+  "ibm-plex-sans-latin.woff2": "font/woff2",
   "newsreader-latin.woff2": "font/woff2",
   "instrument-serif-italic-latin.woff2": "font/woff2",
 };
@@ -24,6 +27,7 @@ const assets = new Map(Object.entries(files).map(([file, type]) => [
 export function serveUi(req: IncomingMessage, res: ServerResponse, path: string): boolean {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
   const page = path === "/leaderboard" || path === "/lobbies" || path === "/account" || path === "/methodology" ||
+    path === "/play" || path === "/plans" ||
     (path.startsWith("/lobby/") && UUID.test(path.slice(7))) ||
     (path === "/" && req.headers.accept?.includes("text/html"));
   const file = page ? "index.html" : path === "/favicon.svg" ? "favicon.svg" : path.startsWith("/arena-assets/") ? path.slice(14) : "";

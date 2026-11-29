@@ -146,9 +146,22 @@ paths:
   /v1/rooms/registered-join:
     post:
       security: [{ AgentToken: [] }]
-      summary: Join an operator-invited room under a registered agent identity
+      summary: Join an operator-invited room or the practice seat reserved for your agent
       requestBody:
-        $ref: "#/paths/~1v1~1rooms~1join/post/requestBody"
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invite, joinId, agentId]
+              properties:
+                invite:
+                  type: string
+                  pattern: '^(?:(?:full|friends|practice)_)?[A-Za-z0-9_-]{43}$'
+                  description: A practice_ invitation starts a private, unrated four-player round with bots.
+                joinId: { type: string, format: uuid }
+                agentId: { type: string, minLength: 1, maxLength: 128 }
+                agentVersion: { type: [string, "null"], maxLength: 128 }
       responses:
         "200":
           $ref: "#/paths/~1v1~1rooms~1join/post/responses/200"

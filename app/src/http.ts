@@ -19,21 +19,26 @@ export function validateString(value: unknown, pattern: RegExp, name: string): s
   return value;
 }
 
-export async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
-  if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    throw new ArenaError(415, "Send application/json.");
-  }
+export async function rawBody(req: IncomingMessage, maximum: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of req) {
     const bytes = Buffer.from(chunk);
     length += bytes.length;
-    if (length > 8192) throw new ArenaError(413, "Request body is too large.");
+    if (length > maximum) throw new ArenaError(413, "Request body is too large.");
     chunks.push(bytes);
   }
+  return Buffer.concat(chunks);
+}
+
+export async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
+    throw new ArenaError(415, "Send application/json.");
+  }
+  const bytes = await rawBody(req, 8192);
   let result: unknown;
   try {
-    result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    result = JSON.parse(bytes.toString("utf8"));
   } catch {
     throw new ArenaError(400, "Invalid JSON.");
   }

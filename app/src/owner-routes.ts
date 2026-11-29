@@ -2,9 +2,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { credentialValue, SESSION_SECONDS, sessionValue } from "./accounts.js";
 import type { Accounts } from "./accounts.js";
+import { TOP_UP_CENTS } from "./credits.js";
+import type { Credits } from "./credits.js";
 import type { LoginAttempt, LoginProvider } from "./google-sign-in.js";
 import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
 import { readPassword, USERNAME } from "./passwords.js";
+import { practiceMove, TABLE_LIMIT_MICROS } from "./practice.js";
+import type { Practice } from "./practice.js";
 import { ArenaError } from "./room-state.js";
 
 const loginCookie = "__Host-arena_login";
@@ -26,7 +30,8 @@ function redirect(res: ServerResponse, location: string, cookies: string[]): voi
 
 export class OwnerRoutes {
   constructor(private readonly accounts: Accounts, private readonly key: Buffer,
-    private readonly origin: string, private readonly provider?: LoginProvider) {}
+    private readonly origin: string, private readonly provider?: LoginProvider, private readonly practice?: Practice,
+    private readonly credits?: Credits) {}
 
   private sign(value: string): Buffer {
     return createHmac("sha256", this.key).update("arena-google-login:v1:").update(this.origin).update(":").update(value).digest();
@@ -93,6 +98,26 @@ export class OwnerRoutes {
     }
     const owner = await this.accounts.owner(token);
     if (req.method === "GET" && path === "/v1/account") json(res, 200, owner);
+    else if (path === "/v1/account/credits" && this.credits && this.practice && req.method === "GET") {
+      json(res, 200, { balanceMicros: await this.credits.balance(owner.id), topUpCents: TOP_UP_CENTS,
+        checkoutAvailable: this.credits.enabled && this.practice.hostedAvailable,
+        models: this.practice.models, tableLimitMicros: TABLE_LIMIT_MICROS });
+    } else if (path === "/v1/account/credits/checkout" && this.credits && this.practice && req.method === "POST") {
+      if (!this.practice.hostedAvailable) throw new ArenaError(503, "Hosted opponents are unavailable.");
+      const input = await body(req);
+      const id = validateString(input.requestId, UUID, "requestId").toLowerCase();
+      const amount = TOP_UP_CENTS.find(value => value === input.amountCents);
+      if (amount === undefined) throw new ArenaError(400, "Choose a listed top-up amount.");
+      json(res, 200, await this.credits.checkout(owner.id, id, amount));
+    } else if (path === "/v1/account/practice" && this.practice && req.method === "GET") {
+      json(res, 200, { tables: await this.practice.list(owner.id) });
+    } else if (path === "/v1/account/practice" && this.practice && req.method === "POST") {
+      const input = await body(req);
+      const id = validateString(input.requestId, UUID, "requestId").toLowerCase();
+      const agentId = input.agentId == null ? null : validateString(input.agentId, UUID, "agentId").toLowerCase();
+      const model = input.model == null ? null : validateString(input.model, IDENTIFIER, "model");
+      json(res, 201, await this.practice.create(owner.id, id, agentId, model));
+    } else if (this.practice && await this.handlePractice(req, res, path, owner.id)) return true;
     else if (path === "/v1/account/agents" && req.method === "GET") json(res, 200, { agents: await this.accounts.agents(owner.id) });
     else if (path === "/v1/account/agents" && req.method === "POST") {
       const input = await body(req);
@@ -102,6 +127,24 @@ export class OwnerRoutes {
       if (!agent || !UUID.test(agent) || (req.method !== "POST" && req.method !== "DELETE")) return false;
       json(res, 200, await this.accounts.updateAgentToken(owner.id, agent, req.method === "POST"));
     }
+    return true;
+  }
+
+  private async handlePractice(req: IncomingMessage, res: ServerResponse, path: string, owner: string) {
+    const match = /^\/v1\/account\/practice\/([^/]+)(?:\/(moves|resume))?$/.exec(path);
+    if (!match || !UUID.test(match[1])) return false;
+    const id = match[1].toLowerCase();
+    const operation = match[2];
+    if (req.method === "GET" && !operation) json(res, 200, await this.practice!.view(owner, id));
+    else if (req.method === "DELETE" && !operation) {
+      await this.practice!.end(owner, id);
+      json(res, 200, { ended: true });
+    } else if (req.method === "POST" && operation === "moves") {
+      json(res, 200, await this.practice!.move(id, { owner }, practiceMove(await body(req))));
+    } else if (req.method === "POST" && operation === "resume") {
+      await this.practice!.resume(owner, id);
+      json(res, 200, { resumed: true });
+    } else return false;
     return true;
   }
 }

@@ -6,10 +6,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Accounts, agentCredentialHash } from "./accounts.js";
 import { modelLeaderboard, modelStandings } from "./benchmark-store.js";
 import { OPAQUE_ROOM_TOKEN } from "./capabilities.js";
+import { configuredSecret, Credits } from "./credits.js";
 import { makePool, signingKey } from "./db.js";
 import { InvalidMove } from "./game.js";
-import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
+import { body, IDENTIFIER, json, rawBody, UUID, validateString } from "./http.js";
 import { OwnerRoutes } from "./owner-routes.js";
+import { Practice, PRACTICE_TOKEN, practiceMove } from "./practice.js";
 import { RankedArena } from "./ranked.js";
 import { roomCache } from "./redis-cache.js";
 import { ArenaError, ROOM_MODES } from "./room-state.js";
@@ -22,7 +24,9 @@ pool.on("error", () => console.error("An idle database connection closed unexpec
 const cache = roomCache();
 const key = signingKey();
 const publicOrigin = process.env.ARENA_PUBLIC_URL ? new URL(process.env.ARENA_PUBLIC_URL).origin : "";
-const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin);
+const credits = new Credits(pool, publicOrigin, configuredSecret("STRIPE_SECRET_KEY"), configuredSecret("STRIPE_WEBHOOK_SECRET"));
+const practice = new Practice(pool, key, configuredSecret("ARENA_HOSTED_GATEWAY_KEY"));
+const owners = new OwnerRoutes(new Accounts(pool), key, publicOrigin, undefined, practice, credits);
 const store = new ArenaStore(pool, key, cache);
 const ranked = new RankedArena(pool, key, publicOrigin);
 const stop = new AbortController();
@@ -67,11 +71,13 @@ function origin(req: IncomingMessage): string {
   return ip;
 }
 
-async function poll(room: string, token: string, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+async function poll(room: string, token: string, req: IncomingMessage, res: ServerResponse, url: URL, practiceSeat = false): Promise<void> {
   const since = integer(Number(url.searchParams.get("since") ?? "-1"), -1, 2_147_483_647, "since");
   const wait = integer(Number(url.searchParams.get("waitMs") ?? "0"), 0, 20_000, "waitMs");
   const ip = origin(req);
-  const initial = await store.view(room, token);
+  const read = () => practiceSeat ? practice.agentView(room, token) : store.view(room, token);
+  const currentVersion = () => practiceSeat ? practice.currentVersion(room) : store.currentVersion(room);
+  const initial = await read();
   if (!wait || initial.version !== since || stop.signal.aborted || res.destroyed) {
     json(res, 200, initial);
     return;
@@ -88,7 +94,7 @@ async function poll(room: string, token: string, req: IncomingMessage, res: Serv
   try {
     while (!signal.aborted && performance.now() < until && view.version === since) {
       await delay(Math.max(0, Math.min(400, until - performance.now())), undefined, { signal });
-      if (await store.currentVersion(room) !== since && !signal.aborted) view = await store.view(room, token);
+      if (await currentVersion() !== since && !signal.aborted) view = await read();
     }
   } catch (error) {
     if (!signal.aborted) throw error;
@@ -112,6 +118,12 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "GET" && path === "/readyz") {
     await store.ready();
     json(res, 200, { ready: true });
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/stripe/webhook") {
+    const signature = req.headers["stripe-signature"];
+    await credits.webhook(await rawBody(req, 256 * 1024), typeof signature === "string" ? signature : undefined);
+    json(res, 200, { received: true });
     return;
   }
   const protocol = protocolFiles.get(path);
@@ -169,6 +181,13 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "POST" && (path === "/v1/rooms/join" || path === "/v1/rooms/registered-join")) {
     const registered = path === "/v1/rooms/registered-join" ? agentCredentialHash(req.headers.authorization) : undefined;
     const input = await body(req);
+    if (registered && typeof input.invite === "string" && PRACTICE_TOKEN.test(input.invite)) {
+      const seat = await practice.joinAgent(input.invite, validateString(input.joinId, UUID, "joinId").toLowerCase(),
+        validateString(input.agentId, IDENTIFIER, "agentId"),
+        input.agentVersion == null ? null : validateString(input.agentVersion, IDENTIFIER, "agentVersion"), registered);
+      json(res, 200, { ...seat, watchUrl: publicOrigin + seat.watchUrl });
+      return;
+    }
     const seat = await store.join({
       invite: validateString(input.invite, OPAQUE_ROOM_TOKEN, "invite"),
       joinId: validateString(input.joinId, UUID, "joinId").toLowerCase(),
@@ -184,6 +203,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!match || !UUID.test(match[1])) throw new ArenaError(404, "Endpoint not found.");
   const id = match[1].toLowerCase();
   const operation = match[2];
+  const practiceToken = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+  if (practiceToken && PRACTICE_TOKEN.test(practiceToken)) {
+    if (req.method === "GET" && operation === "state") await poll(id, practiceToken, req, res, url, true);
+    else if (req.method === "POST" && operation === "actions") {
+      json(res, 200, await practice.move(id, { seatToken: practiceToken }, practiceMove(await body(req))));
+    } else throw new ArenaError(404, "Endpoint not found.");
+    return;
+  }
   if (req.method === "GET" && (operation === "watch" || operation === "replay")) {
     const token = url.searchParams.get("token") ?? "";
     if (!OPAQUE_ROOM_TOKEN.test(token)) throw new ArenaError(404, "Room unavailable.");
@@ -264,9 +291,22 @@ async function settleRanks(): Promise<void> {
   }
 }
 
+async function playPracticeBots(hosted: boolean): Promise<void> {
+  while (!stop.signal.aborted) {
+    let played = false;
+    try {
+      played = await practice.step(hosted, stop.signal);
+    } catch (error) {
+      console.error("Practice turns are temporarily unavailable.", error instanceof Error ? error.name : "Unknown error");
+    }
+    await delay(played ? 230 : 1_000, undefined, { signal: stop.signal }).catch(() => undefined);
+  }
+}
+
 await cache?.waitReady().catch(() => undefined);
 const deadlineLoop = processDeadlines();
 const ratingLoop = settleRanks();
+const practiceLoops = [playPracticeBots(false), playPracticeBots(true)];
 const port = integer(Number(process.env.PORT ?? "3000"), 0, 65535, "PORT");
 server.listen(port, process.env.HOST ?? "127.0.0.1", () => {
   const address = server.address();
@@ -279,7 +319,7 @@ function shutdown() {
   end.unref();
   server.close(() => {
     clearTimeout(end);
-    void Promise.all([deadlineLoop, ratingLoop]).then(() => {
+    void Promise.all([deadlineLoop, ratingLoop, ...practiceLoops]).then(() => {
       cache?.close();
       return pool.end();
     });

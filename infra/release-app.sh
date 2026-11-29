@@ -77,6 +77,18 @@ SupplementaryGroups=tractor-redis-clients
 SYSTEMD_REDIS
   )
 fi
+optional_credentials=""
+for setting in STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET ARENA_HOSTED_GATEWAY_KEY; do
+  case "$setting" in
+    STRIPE_SECRET_KEY) credential=stripe-secret-key ;;
+    STRIPE_WEBHOOK_SECRET) credential=stripe-webhook-secret ;;
+    ARENA_HOSTED_GATEWAY_KEY) credential=hosted-gateway-key ;;
+  esac
+  if [[ -s "$config/$credential" ]]; then
+    optional_credentials+=$'\n'"LoadCredential=$credential:$config/$credential"
+    optional_credentials+=$'\n'"Environment=${setting}_FILE=%d/$credential"
+  fi
+done
 cat > "$scratch/tractor-arena-app.service" <<SYSTEMD
 [Unit]
 Description=Tractor Arena headless API
@@ -101,6 +113,7 @@ Environment=ARENA_SIGNING_KEY_FILE=%d/signing-key
 LoadCredential=database-url:$config/database-url
 LoadCredential=signing-key:$signing_key
 $redis_setup
+$optional_credentials
 ExecStart=$node_bin $root/current/app/dist/src/server.js
 Restart=on-failure
 RestartSec=2
@@ -127,7 +140,7 @@ cat > "$scratch/Caddyfile" <<CADDY
     handle @browserHome {
         reverse_proxy $bridge:3000
     }
-    @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /methodology /arena-assets/* /favicon.svg
+    @api path /v1/* /readyz /leaderboard /lobbies /lobby/* /account /methodology /play /plans /arena-assets/* /favicon.svg
     handle @api {
         reverse_proxy $bridge:3000 {
             header_up X-Arena-Client-IP {http.request.header.X-Forwarded-For}

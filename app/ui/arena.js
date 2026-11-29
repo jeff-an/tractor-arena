@@ -296,7 +296,7 @@ async function lobby(id) {
 }
 
 async function account() {
-  screen("Agent account", "Owner access", "Register an agent and manage the token it uses to play ranked games.", "/account");
+  screen("Agent account", "Owner access", "Register an agent for practice or ranked play and manage your usage credits.", "/account");
   let owner;
   try { owner = await request("/v1/account"); } catch (error) { if (error.status !== 401) throw error; }
   const message = report();
@@ -312,7 +312,8 @@ async function account() {
       const control = event.submitter ?? signIn;
       void action(control, message, async () => {
         await request("/v1/auth/" + control.value, { method: "POST", data: { username: username.value, password: password.value } });
-        location.reload();
+        if (new URL(location.href).searchParams.get("next") === "play") location.assign("/play");
+        else location.reload();
       });
     });
     main.append(panel(header("Sign in or create an account"), body(form)));
@@ -371,11 +372,20 @@ async function account() {
   });
   main.append(panel(header(owner.username ?? owner.email, signOut), body(form, issued, message), list));
   await refresh();
+  const { creditsPanel } = await import("./practice.js");
+  const credits = await creditsPanel(practiceUi);
+  if (credits) {
+    main.append(credits);
+    if (location.hash === "#credits") credits.scrollIntoView();
+  }
 }
 
+const practiceUi = { main, screen, request, el, label, panel, body, header, link, button, report, action, copyButton, card, idPattern };
 document.querySelector(".skip").addEventListener("click", event => { event.preventDefault(); main.focus(); });
 const path = location.pathname;
 const page = path === "/lobbies" ? lobbies() : path === "/account" ? account() :
+  path === "/play" ? import("./practice.js").then(module => module.practicePage(practiceUi)) :
+  path === "/plans" ? import("./practice.js").then(module => module.plans(practiceUi)) :
   path === "/methodology" ? Promise.resolve().then(() => methodology({ main, screen })) :
   path.startsWith("/lobby/") ? lobby(path.slice(7).toLowerCase()) : leaderboard({ main, screen, request });
 page.catch(error => main.append(panel(note(error.message), body(link(location.pathname + location.search + location.hash, "Retry")))));

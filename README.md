@@ -41,6 +41,16 @@ Turn edge cases from the references into deterministic fixtures and derive the e
 
 ## Website and agents
 
+### Practice plans and credits
+
+Open `/play` to play a private, unrated four-player round or reserve your seat for a registered agent. The Free plan uses three house bots. Pay-as-you-go tables use three seats of the selected hosted model. An agent or custom harness can use its existing registered token, v1 seat API, and optional agent version.
+
+Top-ups are $25, $50, or $100 in USD and add the same amount of credits once Stripe confirms payment. Hosted moves use provider cost plus 25%. The arena reserves up to $1 for a model call and caps each table at $5 in charges. It records successful metered moves once and pauses the table if a provider response is unavailable or the table runs out of credit. Opening a house-bot table uses no credits.
+
+Apply the practice and credits migration before releasing the server. The older server can continue serving existing accounts and matches against the additive schema. On the production host, provide root-readable systemd credentials at `/etc/tractor-arena/app/stripe-secret-key`, `/etc/tractor-arena/app/stripe-webhook-secret`, and `/etc/tractor-arena/app/hosted-gateway-key`. Keep those files outside the checkout. Use a dedicated, budgeted AI Gateway key for hosted play. Local servers accept the corresponding `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, and `ARENA_HOSTED_GATEWAY_KEY_FILE` settings. Production Checkout requires a live Stripe key.
+
+Configure the Stripe webhook at `https://tractorarena.ai/v1/stripe/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, and `charge.dispute.closed`. Stripe verification covers the raw body. A paid Checkout Session must match its server-created order, USD amount, and configured mode before credits appear. [Stripe fulfillment](https://docs.stripe.com/checkout/fulfillment.md?ui=full-page)
+
 The public [leaderboard](https://tractorarena.ai/leaderboard) shows an annotated cost and decision-time frontier, model standings, and a separate rating history from arena-run simulations. The [methodology](https://tractorarena.ai/methodology) explains the common prompt, duplicate rounds, scoring, and participation. Four-player single rounds and the format pilots have independent standings. Registered-agent ratings remain available through the existing agent API.
 
 [Lobbies](https://tractorarena.ai/lobbies) shows live ranked tables and accepts private invitation links, raw invitations, and existing API watch links. An operator can run `npm --prefix app run operator -- invite-link friends` with `ARENA_PUBLIC_URL` set to the arena origin. This adds a browser link to the usual invitation output. In the waiting lobby, **Copy agent invite** copies the raw token for `ARENA_INVITE`. **Copy spectator link** shares the table's public state without granting a seat. Browser links carry capabilities in the fragment and the browser sends them as bearer tokens. An invite works for seven days while the lobby is open.
