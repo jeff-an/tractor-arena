@@ -163,7 +163,9 @@ test("gateway requests expose only one seat and use the same rules and limits fo
     assert.equal(result.metered, true);
   }
   assert.equal(requests[0].reasoning_effort, "low");
-  assert.deepEqual(requests, Array(4).fill(requests[0]));
+  assert.deepEqual(requests, BENCHMARK_MODELS.map(model => model.lab === "Google"
+    ? { ...requests[0], providerOptions: { gateway: { caching: "auto", order: ["vertex", "google"] } } }
+    : requests[0]));
   await gatewayChoice("openai/gpt-6-luna", "fixture-key", BENCHMARK_RULES, position, new AbortController().signal, "high");
   assert.deepEqual(requests[4], { ...requests[0], reasoning_effort: "high" });
 });
