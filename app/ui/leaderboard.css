@@ -99,7 +99,6 @@ body:has(.model-leaderboard)::before {
 .model-chart-head { border-bottom: 1px solid var(--line); }
 .model-chart-head, .model-standings-head { background: var(--surface-raised); }
 .model-chart-head.model-rating-toolbar { flex-direction: row; align-items: center; padding-block: 10px; gap: 8px; }
-.model-rating-toolbar .snapshot-controls { padding: 0; }
 .model-rating-toolbar .snapshot-controls:empty { display: none; }
 .model-rating-toolbar .model-chart-picker { margin-inline-start: auto; }
 .model-rating-content[aria-busy="true"] { opacity: .58; }
@@ -417,19 +416,25 @@ body:has(.model-leaderboard)::before {
 }
 
 .snapshot-controls {
-  display: flex;
-  gap: 4px;
-  padding: 13px 24px 0;
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
 }
 .snapshot-controls button {
-  padding: 4px 10px;
-  border-color: transparent;
+  min-height: 32px;
+  padding: 3px 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
   font-size: 13px;
   color: var(--muted);
 }
-.snapshot-controls button[aria-pressed="true"] {
-  color: var(--green);
-  background: var(--wash);
+.snapshot-controls button[aria-selected="true"] {
+  border-color: var(--line);
+  color: var(--ink);
+  background: var(--surface-raised);
 }
 .snapshot-chart { padding: 8px 24px 19px; }
 .snapshot-models { list-style: none; margin: 0; padding: 0; }
@@ -459,7 +464,6 @@ body:has(.model-leaderboard)::before {
 
 @media (max-width: 550px) {
   .snapshot-chart { padding-inline: 12px; }
-  .snapshot-controls { padding-inline: 12px; }
   .snapshot-row { grid-template-columns: minmax(87px, 38%) minmax(0, 1fr) 53px; column-gap: 6px; }
   .snapshot-label { gap: 4px; font-size: 12px; }
   .snapshot-rating { font-size: 12px; }

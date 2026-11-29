@@ -690,7 +690,7 @@ export async function leaderboard({ main, screen, request }) {
     return Object.hasOwn(formats, requested) ? requested : "quick";
   }
   const select = element("select", { "aria-label": "Benchmark format" });
-  const metrics = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Performance chart metric" });
+  const metrics = element("div", { class: "snapshot-controls", role: "tablist", "aria-label": "Performance chart metric" });
   const status = element("span", { class: "model-sr-only", role: "status" });
   const content = element("div", { class: "model-rating-content" });
   const chart = element("section", { class: "model-chart panel", "aria-label": "Current model performance" },
@@ -759,18 +759,32 @@ export async function leaderboard({ main, screen, request }) {
             Number.isFinite(measured.get(model.modelId).averageTurnSeconds)).length >= 2;
           const views = canShowTime ? [["cost", "Cost"], ["time", "Time"]] : [["cost", "Cost"]];
           for (const [kind, label] of views) {
-            const control = element("button", { type: "button", "aria-pressed": "false" }, label);
-            const panel = element("div", { hidden: "" });
+            const control = element("button", { type: "button", role: "tab", id: "frontier-tab-" + kind,
+              "aria-controls": "frontier-panel-" + kind, "aria-selected": "false", tabindex: "-1" }, label);
+            const panel = element("div", { role: "tabpanel", id: "frontier-panel-" + kind,
+              "aria-labelledby": control.id, hidden: "" });
             panels.set(kind, { control, panel });
             metrics.append(control);
             control.addEventListener("click", () => {
               preferredMetric = kind;
               show(kind);
             });
+            control.addEventListener("keydown", event => {
+              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+              if (!keys.includes(event.key)) return;
+              event.preventDefault();
+              const index = views.findIndex(([id]) => id === kind);
+              const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1
+                : (index + (event.key === "ArrowLeft" ? -1 : 1) + views.length) % views.length;
+              const tab = panels.get(views[next][0]).control;
+              tab.click();
+              tab.focus();
+            });
           }
           function show(kind) {
             for (const [id, { control, panel }] of panels) {
-              control.setAttribute("aria-pressed", String(kind === id));
+              control.setAttribute("aria-selected", String(kind === id));
+              control.tabIndex = kind === id ? 0 : -1;
               panel.hidden = kind !== id;
             }
             const { panel } = panels.get(kind);
