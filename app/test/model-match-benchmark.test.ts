@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
+import { FRIENDS_CLAUDE_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
 import type { PilotMode } from "../src/model-match-benchmark.js";
 
-for (const [mode, count] of [["full", 12], ["friends", 5], ["friends-full", 5]] as const satisfies readonly [PilotMode, number][]) {
-  test(mode + " pilot replays scored games with all seats rotated", () => {
+for (const [mode, count, protocol] of [
+  ["full", 12, PILOT_PROTOCOLS.full],
+  ["friends", 5, PILOT_PROTOCOLS.friends],
+  ["friends-full", 5, PILOT_PROTOCOLS["friends-full"]],
+  ["friends", 5, FRIENDS_CLAUDE_PROTOCOL],
+] as const satisfies readonly [PilotMode, number, string][]) {
+  test(protocol + " replays scored games with all seats rotated", () => {
     const seed = "23".repeat(32);
-    const schedule = pilotSchedule(mode, seed, count);
+    const schedule = pilotSchedule(mode, seed, count, protocol);
     for (const model of schedule[0].models) {
       const seats = schedule.map(game => game.models.indexOf(model));
       assert.equal(new Set(seats).size, schedule[0].models.length);
@@ -28,14 +33,17 @@ for (const [mode, count] of [["full", 12], ["friends", 5], ["friends-full", 5]] 
       assert.equal(match.deals.length === 1, mode === "friends");
       return { picks, measurements };
     });
-    const board = scorePilot({ protocol: PILOT_PROTOCOLS[mode], seed, matches });
+    const board = scorePilot({ protocol, seed, matches });
     assert.equal(board.mode, mode);
     assert.equal(board.rounds, count);
     assert.ok(board.entries.every(model => model.matches === count));
     assert.equal(board.pilot?.fallbackTurns, 0);
     assert.ok(board.pilot!.decisions > count);
     assert.equal(board.history.at(-1)?.round, count);
+    if (protocol === FRIENDS_CLAUDE_PROTOCOL) {
+      assert.equal(board.entries.filter(model => model.lab === "Anthropic").length, 2);
+    }
     matches[0].picks[0] = -2;
-    assert.throws(() => scorePilot({ protocol: PILOT_PROTOCOLS[mode], seed, matches }), /legal shortlist/);
+    assert.throws(() => scorePilot({ protocol, seed, matches }), /legal shortlist/);
   });
 }

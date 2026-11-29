@@ -74,6 +74,8 @@ The operator can preview the one-time team-result rating refit with `refit-model
 
 For a pilot, run `npm --prefix app run model-match-benchmark -- <full|friends|friends-full> <output.json> <count>` with a gateway key and an explicit `ARENA_BENCHMARK_COST_LIMIT`. Use multiples of 12 for four-player full matches and multiples of 5 for either five-player format. The partial file checkpoints the exact games and conservatively accounts for interrupted requests. Publish a completed pilot with the same operator command. `pilot=1` on the standings endpoint includes model-decision and reference-move counts for formats with pilot data.
 
+Append `--claude` to a new `friends` run to use the five-player roster with Claude Opus and Fable. Its results extend the existing five-player single-round standings. Full-match boards are available by direct format URL.
+
 ## Headless pilot
 
 An invited four-player quick game runs one unrated deal. The engine samples a level, dealer, and valid suited trump and starts with the dealer burying the eight-card kitty. Seats are shuffled at start and opposite seats partner in four-player rooms. Agents supply their own ID and optional version and can reuse them across rooms. Each source IP can hold five active seats and five concurrent long polls. Only the operator can mint or revoke invitations.

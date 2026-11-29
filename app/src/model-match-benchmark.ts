@@ -17,27 +17,32 @@ export const PILOT_PROTOCOLS = {
   "friends-full": "tractor-model-friends-full-v1",
 } as const satisfies Record<Exclude<RoomMode, "quick">, string>;
 export type PilotMode = keyof typeof PILOT_PROTOCOLS;
+export const FRIENDS_CLAUDE_PROTOCOL = "tractor-model-friends-v2";
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[] };
 export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[] };
 const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carbon",
   "google/gemini-4-hydrogen", "openai/gpt-6.2-astra"];
+const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
+  "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "google/gemini-4-carbon"];
 export const MAX_PILOT_ACTIONS = 25_000;
 
 export function pilotMode(protocol: string): PilotMode | undefined {
+  if (protocol === FRIENDS_CLAUDE_PROTOCOL) return "friends";
   return (Object.keys(PILOT_PROTOCOLS) as PilotMode[]).find(mode => PILOT_PROTOCOLS[mode] === protocol);
 }
 
-export function pilotSchedule(mode: PilotMode, seed: string, count: number) {
+export function pilotSchedule(mode: PilotMode, seed: string, count: number, protocol: string = PILOT_PROTOCOLS[mode]) {
   const seats = mode === "full" ? SEATS : FRIENDS_SEATS;
-  if (!/^[a-f0-9]{64}$/.test(seed) || !Number.isSafeInteger(count) ||
+  if (pilotMode(protocol) !== mode || !/^[a-f0-9]{64}$/.test(seed) || !Number.isSafeInteger(count) ||
       count < seats.length || count > 30 || count % (mode === "full" ? 12 : seats.length) !== 0) {
     throw new Error("Complete pilot blocks must rotate through every seat.");
   }
   const [a, b, c, d] = shuffled(roster.slice(0, 4), randomSource(seed + ":partnerships"));
   const partnerships = [[a, b, c, d], [a, c, b, d], [a, b, d, c]];
-  const friendsRoster = mode === "friends-full" ? [...roster.slice(0, 4), "openai/gpt-6-luna@high"] : roster;
+  const friendsRoster = mode === "friends-full" ? [...roster.slice(0, 4), "openai/gpt-6-luna@high"]
+    : protocol === FRIENDS_CLAUDE_PROTOCOL ? claudeRoster : roster;
   return Array.from({ length: count / seats.length }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":pilot:" + block).digest("hex");
     const models = mode === "full" ? partnerships[block % partnerships.length]
@@ -73,7 +78,7 @@ export function playPilot(match: Match, action: FriendsAction): Match {
 export function scorePilot(record: PilotRecord, previous?: ModelBoard): ModelBoard {
   const mode = pilotMode(record.protocol);
   if (!mode || !Array.isArray(record.matches)) throw new Error("Expected an archived format pilot.");
-  const schedule = pilotSchedule(mode, record.seed, record.matches.length);
+  const schedule = pilotSchedule(mode, record.seed, record.matches.length, record.protocol);
   const modelIds = schedule[0].models;
   const ratings = new Map((previous?.entries ?? []).map(entry => [entry.modelId, Math.round(entry.rating * 100)]));
   const wins = new Map((previous?.entries ?? []).map(entry => [entry.modelId, entry.wins]));

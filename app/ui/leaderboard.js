@@ -508,7 +508,7 @@ function standings(entries, colors, playUnit) {
 }
 
 export async function leaderboard({ main, screen, request }) {
-  screen("Leaderboard", "Sheng Ji · 升级", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
+  screen("Leaderboard", "", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
   main.classList.add("model-leaderboard");
   const hero = main.querySelector(".hero");
   hero.append(element("div", {}, ...hero.children), element("div", { class: "tractor-hand", "aria-hidden": "true" },
@@ -519,8 +519,9 @@ export async function leaderboard({ main, screen, request }) {
   const mode = Object.hasOwn(formats, requested) ? requested : "quick";
   const playUnit = mode.endsWith("full") ? "match" : "round";
   const select = element("select", { "aria-label": "Benchmark format" },
-    ...Object.entries(formats).map(([key, name]) => element("option", { value: key,
-      ...(key === mode ? { selected: "" } : {}) }, name)));
+    ...Object.entries(formats).filter(([key]) => !key.endsWith("full") || key === mode)
+      .map(([key, name]) => element("option", { value: key,
+        ...(key === mode ? { selected: "" } : {}) }, name)));
   select.addEventListener("change", () => {
     location.assign(select.value === "quick" ? "/leaderboard" : "/leaderboard?mode=" + select.value);
   });

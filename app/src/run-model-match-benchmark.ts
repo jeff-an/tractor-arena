@@ -1,23 +1,24 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { BENCHMARK_RULES, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
-import { MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
+import { FRIENDS_CLAUDE_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
 import { TURN_MS } from "./room-state.js";
 
-const [format, output, countText] = process.argv.slice(2);
-if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText) {
-  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count>.");
+const [format, output, countText, option] = process.argv.slice(2);
+if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText ||
+    (option !== undefined && (format !== "friends" || option !== "--claude"))) {
+  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count> [--claude for friends].");
 }
 if (existsSync(output)) throw new Error("Benchmark output already exists.");
 const mode = format as PilotMode;
-const protocol = PILOT_PROTOCOLS[mode];
+const protocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL : PILOT_PROTOCOLS[mode];
 const checkpoint = output + ".partial";
 const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
   record: PilotRecord; cost: number; unmetered: number; pending: number;
 } : null;
 const seed = saved?.record.seed ?? randomBytes(32).toString("hex");
-const schedule = pilotSchedule(mode, seed, Number(countText));
+const schedule = pilotSchedule(mode, seed, Number(countText), protocol);
 const catalogue = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model]));
 if (saved && (saved.record.protocol !== protocol || saved.record.matches.length !== schedule.length)) {
   throw new Error("The partial run uses a different mode or match count.");
