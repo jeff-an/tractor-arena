@@ -524,19 +524,17 @@ export async function leaderboard({ main, screen, request }) {
   select.addEventListener("change", () => {
     location.assign(select.value === "quick" ? "/leaderboard" : "/leaderboard?mode=" + select.value);
   });
-  const total = element("p", { class: "model-rounds" });
   const content = element("div", { class: "model-rating-content" });
   const heading = element("h2", { id: "model-rating-heading" }, "Current ratings");
   const chart = element("section", { class: "model-chart panel", "aria-labelledby": "model-rating-heading" },
-    element("div", { class: "model-chart-head" },
-      element("div", { class: "model-chart-heading" }, heading, total), select),
+    element("div", { class: "model-chart-head" }, heading, select),
     content);
   main.append(chart);
   async function load() {
     content.setAttribute("aria-busy", "true");
     content.replaceChildren(element("div", { class: "model-chart-state", role: "status" }, "Loading ratings…"));
     try {
-      const { rounds, entries: rows, history, requestedReasoningEffort, reasoningEfforts, measurements = [], pilot } =
+      const { entries: rows, history, requestedReasoningEffort, reasoningEfforts, measurements = [], pilot } =
         await request("/v1/models/standings?time=turn&variants=1&pilot=1&mode=" + mode)
         .catch(error => {
           if (error.status !== 404) throw error;
@@ -546,7 +544,6 @@ export async function leaderboard({ main, screen, request }) {
         ...model, rating: displayedRating(model.rating),
         effort: reasoningEfforts?.[model.modelId] ?? requestedReasoningEffort,
       }));
-      total.replaceChildren(element("strong", {}, integer.format(rounds)), " " + playUnit + "s played");
       const colors = new Map([...entries].sort((a, b) => order.compare(a.modelId, b.modelId))
         .map((model, index) => [model.modelId, index]));
       if (entries.length) {
@@ -580,7 +577,7 @@ export async function leaderboard({ main, screen, request }) {
         } else {
           content.replaceChildren(ratingSnapshot(entries, colors));
         }
-        if (pilot?.fallbackTurns) total.title = integer.format(pilot.fallbackTurns) + " of " +
+        if (pilot?.fallbackTurns) heading.title = integer.format(pilot.fallbackTurns) + " of " +
           integer.format(pilot.decisions) + " decisions used a reference move after a gateway failure";
         main.append(standings(entries, colors, playUnit), element("section",
           { class: "model-chart model-history panel", id: "history", "aria-labelledby": "model-history-heading" },

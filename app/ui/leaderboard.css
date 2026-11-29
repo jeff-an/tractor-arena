@@ -52,17 +52,7 @@
 .model-chart-head { border-bottom: 1px solid var(--line); }
 .model-chart-head, .model-standings-head { background: var(--surface-raised); }
 .model-chart-head h2, .model-standings-head h2 { letter-spacing: -.035em; }
-.model-chart-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 16px; }
 .model-chart h2, .model-standings h2 { margin: 0; }
-.model-rounds {
-  color: var(--muted);
-  font-size: 13px;
-  font-family: var(--mono);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.model-rounds:empty { display: none; }
-.model-rounds strong { margin-right: 1px; color: var(--ink); font-weight: 720; }
 .model-chart-head select {
   max-width: 100%;
   min-height: 38px;
@@ -318,7 +308,6 @@
   .model-chart-head { flex-direction: column; align-items: stretch; gap: 10px; }
   .model-chart-head, .model-standings-head { padding-inline: 12px; }
   .model-chart-body { padding-inline: 12px; }
-  .model-chart-heading { display: grid; gap: 2px; }
   .model-chart-head select { width: 100%; padding-inline: 10px 24px; font-size: 13px; }
   .model-chart-series { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-chart-key { gap: 6px; padding: 7px; grid-template-columns: 10px minmax(0, 1fr); }
@@ -340,7 +329,6 @@
   .model-point-key { width: 6px; height: 6px; margin-right: 5px; }
 }
 @media (max-width: 355px) {
-  .model-chart-heading { display: flex; gap: 3px 12px; }
   .model-table th, .model-table td { padding-inline: 5px; }
   .model-table thead th:first-child { width: 36px; }
   .model-table thead th:nth-child(3) { width: 58px; }
