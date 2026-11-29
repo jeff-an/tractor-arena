@@ -18,6 +18,8 @@ export const PILOT_PROTOCOLS = {
 } as const satisfies Record<Exclude<RoomMode, "quick">, string>;
 export type PilotMode = keyof typeof PILOT_PROTOCOLS;
 export const FRIENDS_CLAUDE_PROTOCOL = "tractor-model-friends-v2";
+export const FRIENDS_CROSSOVER_PROTOCOL = "tractor-model-friends-v3";
+export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL];
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[] };
@@ -26,10 +28,11 @@ const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carb
   "google/gemini-4-hydrogen", "openai/gpt-6.2-astra"];
 const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
   "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "google/gemini-4-carbon"];
+const crossoverModels = ["anthropic/claude-fable-5.2", "openai/gpt-6-luna"];
 export const MAX_PILOT_ACTIONS = 25_000;
 
 export function pilotMode(protocol: string): PilotMode | undefined {
-  if (protocol === FRIENDS_CLAUDE_PROTOCOL) return "friends";
+  if (FRIENDS_PROTOCOLS.includes(protocol)) return "friends";
   return (Object.keys(PILOT_PROTOCOLS) as PilotMode[]).find(mode => PILOT_PROTOCOLS[mode] === protocol);
 }
 
@@ -43,10 +46,15 @@ export function pilotSchedule(mode: PilotMode, seed: string, count: number, prot
   const partnerships = [[a, b, c, d], [a, c, b, d], [a, b, d, c]];
   const friendsRoster = mode === "friends-full" ? [...roster.slice(0, 4), "openai/gpt-6-luna@high"]
     : protocol === FRIENDS_CLAUDE_PROTOCOL ? claudeRoster : roster;
+  const peers = protocol === FRIENDS_CROSSOVER_PROTOCOL
+    ? shuffled([...new Set([...roster, ...claudeRoster])].filter(id => !crossoverModels.includes(id)),
+      randomSource(seed + ":lineups")) : [];
   return Array.from({ length: count / seats.length }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":pilot:" + block).digest("hex");
+    const lineup = peers.length ? [...crossoverModels, ...Array.from({ length: 3 }, (_, offset) =>
+      peers[(block * 3 + offset) % peers.length])] : friendsRoster;
     const models = mode === "full" ? partnerships[block % partnerships.length]
-      : shuffled(friendsRoster, randomSource(deck + ":seats"));
+      : shuffled(lineup, randomSource(deck + ":seats"));
     return seats.map(rotation => ({ seed: deck, models: seats.map(seat => models[(seat + rotation) % seats.length]) }));
   }).flat();
 }

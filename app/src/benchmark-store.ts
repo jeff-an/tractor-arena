@@ -5,7 +5,7 @@ import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSI
   VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { refitBenchmarkRatings, scoreBenchmark } from "./model-benchmark.js";
 import type { BenchmarkOutcome, BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
-import { FRIENDS_CLAUDE_PROTOCOL, PILOT_PROTOCOLS, pilotMode, scorePilot } from "./model-match-benchmark.js";
+import { FRIENDS_PROTOCOLS, PILOT_PROTOCOLS, pilotMode, scorePilot } from "./model-match-benchmark.js";
 import type { PilotRecord } from "./model-match-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
@@ -13,10 +13,10 @@ const efforts = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model.e
 const quickProtocols = [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION];
 
 async function latest(connection: Pick<pg.Pool, "query">, mode: RoomMode): Promise<ModelBoard | undefined> {
-  const protocols = mode === "quick" ? quickProtocols : [PILOT_PROTOCOLS[mode]];
+  const protocols = mode === "quick" ? quickProtocols : mode === "friends" ? FRIENDS_PROTOCOLS : [PILOT_PROTOCOLS[mode]];
   const { rows } = await connection.query<{ board: ModelBoard }>(
     "SELECT board FROM arena.model_benchmarks WHERE protocol = ANY($1::text[]) ORDER BY rounds DESC LIMIT 1",
-    [mode === "friends" ? [...protocols, FRIENDS_CLAUDE_PROTOCOL] : protocols]);
+    [protocols]);
   return rows[0]?.board;
 }
 

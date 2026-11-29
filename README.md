@@ -72,6 +72,8 @@ Publish with `npm --prefix app run operator -- publish-model-benchmark /private/
 
 The operator can preview the one-time team-result rating refit with `refit-model-ratings --preview` and apply it with `refit-model-ratings`. The command verifies the archived rounds against the published leaderboard and records the fit at the latest round. Re-running it reports the existing refit. Use the current operator release for archive backfills so they can replay the refit checkpoint.
 
+The five-player comparison uses `npm --prefix app run model-match-benchmark -- friends /private/friends-comparison.json 15 --crossover` with an explicit spend limit. Fable and Luna share every deck. Three other models join each lineup, and all five rotate through each seat on that deck. Publish the completed record through the benchmark operator.
+
 For a pilot, run `npm --prefix app run model-match-benchmark -- <full|friends|friends-full> <output.json> <count>` with a gateway key and an explicit `ARENA_BENCHMARK_COST_LIMIT`. Use multiples of 12 for four-player full matches and multiples of 5 for either five-player format. The partial file checkpoints the exact games and conservatively accounts for interrupted requests. Publish a completed pilot with the same operator command. `pilot=1` on the standings endpoint includes model-decision and reference-move counts for formats with pilot data.
 
 Append `--claude` to a new `friends` run to use the five-player roster with Claude Opus and Fable. Its results extend the existing five-player single-round standings. Full-match boards are available by direct format URL.

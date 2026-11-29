@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRIENDS_CLAUDE_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
+import { FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule,
+  pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
 import type { PilotMode } from "../src/model-match-benchmark.js";
 
 for (const [mode, count, protocol] of [
@@ -8,15 +9,23 @@ for (const [mode, count, protocol] of [
   ["friends", 5, PILOT_PROTOCOLS.friends],
   ["friends-full", 5, PILOT_PROTOCOLS["friends-full"]],
   ["friends", 5, FRIENDS_CLAUDE_PROTOCOL],
+  ["friends", 15, FRIENDS_CROSSOVER_PROTOCOL],
 ] as const satisfies readonly [PilotMode, number, string][]) {
   test(protocol + " replays scored games with all seats rotated", () => {
     const seed = "23".repeat(32);
     const schedule = pilotSchedule(mode, seed, count, protocol);
-    for (const model of schedule[0].models) {
-      const seats = schedule.map(game => game.models.indexOf(model));
-      assert.equal(new Set(seats).size, schedule[0].models.length);
-      if (mode === "full") {
-        assert.equal(new Set(schedule.map((game, index) => game.models[(seats[index] + 2) % 4])).size, 3);
+    const numSeats = schedule[0].models.length;
+    for (let start = 0; start < schedule.length; start += numSeats) {
+      const rotation = schedule.slice(start, start + numSeats);
+      for (const model of rotation[0].models) {
+        const seats = rotation.map(game => game.models.indexOf(model));
+        assert.ok(seats.every(seat => seat >= 0));
+        assert.equal(new Set(seats).size, numSeats);
+      }
+    }
+    if (mode === "full") {
+      for (const model of schedule[0].models) {
+        assert.equal(new Set(schedule.map(game => game.models[(game.models.indexOf(model) + 2) % 4])).size, 3);
       }
     }
     const matches = schedule.map(game => {
@@ -36,12 +45,18 @@ for (const [mode, count, protocol] of [
     const board = scorePilot({ protocol, seed, matches });
     assert.equal(board.mode, mode);
     assert.equal(board.rounds, count);
-    assert.ok(board.entries.every(model => model.matches === count));
+    assert.ok(board.entries.every(model => model.matches === schedule.filter(game => game.models.includes(model.modelId)).length));
     assert.equal(board.pilot?.fallbackTurns, 0);
     assert.ok(board.pilot!.decisions > count);
     assert.equal(board.history.at(-1)?.round, count);
     if (protocol === FRIENDS_CLAUDE_PROTOCOL) {
       assert.equal(board.entries.filter(model => model.lab === "Anthropic").length, 2);
+    }
+    if (protocol === FRIENDS_CROSSOVER_PROTOCOL) {
+      assert.equal(board.entries.length, 7);
+      for (const id of ["anthropic/claude-fable-5.2", "openai/gpt-6-luna"]) {
+        assert.equal(board.entries.find(model => model.modelId === id)?.matches, count);
+      }
     }
     matches[0].picks[0] = -2;
     assert.throws(() => scorePilot({ protocol, seed, matches }), /legal shortlist/);

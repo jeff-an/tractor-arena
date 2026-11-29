@@ -1,18 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { BENCHMARK_RULES, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
-import { FRIENDS_CLAUDE_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
+import { FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS, pilotSchedule,
+  pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
 import { TURN_MS } from "./room-state.js";
 
 const [format, output, countText, option] = process.argv.slice(2);
+const friendsProtocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL
+  : option === "--crossover" ? FRIENDS_CROSSOVER_PROTOCOL : undefined;
 if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText ||
-    (option !== undefined && (format !== "friends" || option !== "--claude"))) {
-  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count> [--claude for friends].");
+    (option !== undefined && (format !== "friends" || !friendsProtocol))) {
+  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count> [--claude|--crossover for friends].");
 }
 if (existsSync(output)) throw new Error("Benchmark output already exists.");
 const mode = format as PilotMode;
-const protocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL : PILOT_PROTOCOLS[mode];
+const protocol = friendsProtocol ?? PILOT_PROTOCOLS[mode];
 const checkpoint = output + ".partial";
 const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
   record: PilotRecord; cost: number; unmetered: number; pending: number;

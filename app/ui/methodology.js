@@ -61,7 +61,7 @@ export function methodology({ main, screen }) {
 
   const fairness = section(...items[1],
     paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. Across the four-player campaign, each model partners with and plays against every other entry. Each new campaign shuffles the lineups."),
-    paragraph("The other formats use smaller pilots and independent ratings. The four-player full-match pilot rotates the four models across every partnership. Five-player pilots rotate all five entries. When the gateway fails to supply a move within the turn clock, a pilot can use a reference move and records the substitution."),
+    paragraph("The other formats use smaller pilots and independent ratings. The four-player full-match pilot rotates the four models across every partnership. Five-player pilots replay each deck with every model in its lineup taking each seat once. The lineup can change between decks. When the gateway fails to supply a move within the turn clock, a pilot can use a reference move and records the substitution."),
     seatRotation());
 
   const ratings = section(...items[2],
