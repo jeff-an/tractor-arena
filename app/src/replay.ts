@@ -2,6 +2,7 @@ import { friendsPublicView } from "./finding-friends.js";
 import { matchPublicView } from "./full-match.js";
 import { cardPoints, publicView, trickWinner } from "./game.js";
 import { activeTurn, isFriendsState, isFullState } from "./room-state.js";
+import type { DrawTiming } from "./draw.js";
 import type { EventKind, Room } from "./room-state.js";
 import type { Play, TableSeat } from "./game.js";
 
@@ -17,6 +18,7 @@ export type MatchEvent = {
     played?: number[];
     friend?: { face: string; occurrence: 1 | 2 };
     deadline?: string | null;
+    drawTiming?: DrawTiming;
   };
 };
 
@@ -34,6 +36,8 @@ function position(game: Game) {
     ...("trump" in visible ? { trump: visible.trump, dealer: visible.dealer, attackingPoints: visible.attackingPoints }
       : { level: visible.level, bid: visible.bid }),
     ...("friend" in visible ? { friend: visible.friend, defendingSeats: visible.defendingSeats } : {}),
+    ...("draw" in visible && visible.draw ? { drawn: visible.draw.drawn, handSizes: visible.handSizes } : {}),
+    ...("revealedKitty" in visible && visible.revealedKitty ? { revealedKitty: visible.revealedKitty } : {}),
   };
 }
 
@@ -59,8 +63,9 @@ export function replayEvents(previous: Game | null, rows: MatchEvent[]) {
     if (kind === "extended") return { ...base, actor };
     if (turn.phase === "bury") return { ...base, actor, action: "bury" };
     if (turn.phase === "declare") {
-      return payload.action === "declare" ? { ...base, actor, action: "declare", cards: payload.requested }
-        : { ...base, actor, action: "pass" };
+      const declaration = { ...base, actor, ...(payload.drawTiming ? { drawTiming: payload.drawTiming } : {}) };
+      return payload.action === "declare" ? { ...declaration, action: "declare", cards: payload.requested }
+        : { ...declaration, action: "pass" };
     }
     if (turn.phase === "friend") {
       const friend = payload.friend;

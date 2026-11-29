@@ -6,7 +6,7 @@ import type { RoomCapability } from "./capabilities.js";
 import { transaction } from "./db.js";
 import { deal, randomSource, shuffled } from "./game.js";
 import { newFriendsMatch } from "./finding-friends.js";
-import { newFullMatch } from "./full-match.js";
+import { newFullMatch, newQuickDraw } from "./full-match.js";
 import { replayEvents, spectatorGame } from "./replay.js";
 import type { MatchEvent } from "./replay.js";
 import { roomDates } from "./redis-cache.js";
@@ -15,8 +15,8 @@ import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-
 import { clock, closeLobby, event, lockLobbyIp, requireSeatCapacity, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, gameSeatView, hashToken, initialChips, isRanked, modeOf, planAction, planTimeout, PLAYING_STATUSES,
-  READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, TURN_MS, turnReceipt, WAITING_STATUSES,
+  activeTurn, after, ArenaError, drawClock, gameSeatView, hashToken, initialChips, isDrawTurn, isRanked, modeOf, planAction, planTimeout,
+  PLAYING_STATUSES, READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, turnMs, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
 import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
 import { decisionRecords } from "./training.js";
@@ -169,7 +169,7 @@ export class ArenaStore {
     });
   }
 
-  async ack(id: string, token: string, checkId: string): Promise<void> {
+  async ack(id: string, token: string, checkId: string, drawCapable = false): Promise<void> {
     await this.requireLobby();
     const started = await transaction(this.pool, async (client): Promise<RoomSnapshot | undefined> => {
       const room = await roomForUpdate(client, id);
@@ -182,14 +182,22 @@ export class ArenaStore {
         throw new ArenaError(409, "The ready check is inactive.");
       }
       if (seat.ready_id === checkId) return;
-      await client.query("UPDATE arena.seats SET ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
+      if (drawCapable) {
+        await client.query("UPDATE arena.seats SET ready_id = $3, draw_ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
+      } else {
+        await client.query("UPDATE arena.seats SET ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
+      }
       const mode = modeOf(room);
       const table = tableSeats(mode);
       if (seats.length !== table.length || !seats.every((s) => s.slot === seat.slot || s.ready_id === checkId)) {
         await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [id]);
         return;
       }
-      const game = mode === "quick" ? deal() : mode === "full" ? newFullMatch() : newFriendsMatch(mode === "friends-full");
+      const progressive = process.env.ARENA_PROGRESSIVE_DRAW === "1" && drawCapable &&
+        seats.every(member => member.slot === seat.slot || member.draw_ready_id === checkId);
+      const game = mode === "quick" ? progressive ? newQuickDraw() : deal()
+        : mode === "full" ? newFullMatch(undefined, progressive) : newFriendsMatch(mode === "friends-full", undefined, progressive);
+      const deadline = after(now, turnMs(game));
       const status = statusFor(mode, "playing", isRanked(room));
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
       for (const [index, member] of assignment.entries()) {
@@ -200,10 +208,10 @@ export class ArenaStore {
       await client.query(`
         UPDATE arena.rooms SET status = $5, game = $2, version = $3, turn_deadline = $4,
           ready_id = NULL, ready_deadline = NULL WHERE id = $1
-      `, [id, game, version, after(now, TURN_MS), status]);
+      `, [id, game, version, deadline, status]);
       await event(client, id, version, "started", {
         state: game,
-        deadline: after(now, TURN_MS),
+        deadline,
         ...(isRanked(room) ? { ranked: true } : {}),
         seats: assignment.map((member, seat) => ({
           seat, agentId: member.agent_id, agentVersion: member.agent_version,
@@ -212,7 +220,7 @@ export class ArenaStore {
         })),
       });
       return { ...room, game, version, status, ready_id: null,
-        ready_deadline: null, turn_deadline: after(now, TURN_MS),
+        ready_deadline: null, turn_deadline: deadline,
         seats: assignment.map((member, index) => ({ ...member, game_seat: table[index],
           ready_id: member.slot === seat.slot ? checkId : member.ready_id })).sort((a, b) => a.slot - b.slot) };
     });
@@ -267,10 +275,11 @@ export class ArenaStore {
       yourSlot: member.slot, chips: member.chips, forfeited: member.forfeited,
       readyCheck: room.ready_id ? { id: room.ready_id, expiresAt: room.ready_deadline, acknowledged: member.ready_id === room.ready_id } : null,
       turn: active && room.turn_deadline && active.actor === member.game_seat && !member.forfeited
-        ? { version: room.version, deadline: room.turn_deadline, type: active.phase, canExtend: !room.extended && member.chips > 0 }
+        ? { version: room.version, deadline: room.turn_deadline, type: active.phase,
+          canExtend: !isDrawTurn(active) && !room.extended && member.chips > 0 }
         : null,
       game: room.game && member.game_seat !== null
-        ? gameSeatView(room.game, member.game_seat)
+        ? { ...gameSeatView(room.game, member.game_seat), ...drawClock(room.game, room.turn_deadline) }
         : null,
     };
   }
@@ -290,14 +299,14 @@ export class ArenaStore {
     const room = await this.snapshot(id);
     if (capabilityOf(room) !== kind) throw new ArenaError(404, "Room unavailable.");
     return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
-      game: room.game ? spectatorGame(room.game) : null };
+      game: room.game ? { ...spectatorGame(room.game), ...drawClock(room.game, room.turn_deadline) } : null };
   }
 
   private lobbyView(room: RoomSnapshot) {
     const { id, version, ready_id, ready_deadline, turn_deadline, seats, game } = room;
     return { roomId: id, version, status: roomStatus(room), mode: modeOf(room), ranked: isRanked(room),
       capacity: tableSeats(modeOf(room)).length, readyDeadline: ready_deadline, turnDeadline: turn_deadline,
-      roster: roster(seats, ready_id), game: game ? spectatorGame(game) : null };
+      roster: roster(seats, ready_id), game: game ? { ...spectatorGame(game), ...drawClock(game, turn_deadline) } : null };
   }
 
   async lobby(id: string, token: string) {

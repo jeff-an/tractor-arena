@@ -1,32 +1,39 @@
 import { randomBytes } from "node:crypto";
+import { advanceDraw, beginDraw, drawBids, drawnHand, drawView, turnOverKitty } from "./draw.js";
+import type { DrawBidView, DrawDecision, DrawProgress, DrawTiming } from "./draw.js";
 import {
-  cardFace, faceRank, FULL_RULESET, houseMove, InvalidMove, playCards, playerHands, prepareDeal, printedSuit,
+  cardFace, deal, faceRank, FULL_RULESET, houseMove, InvalidMove, playCards, playerHands, prepareDeal, printedSuit, RULESET,
   publicView, randomSource, SEATS, shuffleDeck,
 } from "./game.js";
-import type { Game, Level, Rank, Result, Seat, Suit, TableSeat, Trump } from "./game.js";
+import type { Game, Level, Result, Seat, Suit, TableSeat, Trump } from "./game.js";
 
 type Bid<S extends TableSeat> = { seat: S; cards: number[]; suit: Suit };
+export const FULL_DRAW_RULESET = "tractor-4p-full-v2";
+export const QUICK_DRAW_RULESET = "tractor-4p-quick-v2";
 export type Declaration<S extends TableSeat = Seat> = {
   phase: "declare";
   seed: string;
   deck: number[];
-  level: Rank;
+  level: Level;
   dealer: S;
   actor: S;
   attempts: number;
   remaining: number;
   bid: Bid<S> | null;
+  draw?: DrawProgress<S>;
 };
 type DealResult = { deal: number; dealer: Seat; trump: Trump; result: Result };
 type Placement = { seat: Seat; team: 0 | 1; level: Level; place: 1 | 3 };
 
 export type FullMatch = {
-  ruleset: typeof FULL_RULESET;
+  ruleset: typeof FULL_RULESET | typeof FULL_DRAW_RULESET | typeof QUICK_DRAW_RULESET;
   seed: string;
   levels: [Level, Level];
   deals: DealResult[];
   active: Declaration | Game;
   result: { winningTeam: 0 | 1; placements: Placement[] } | null;
+  drawDecisions?: DrawDecision<Seat>[];
+  revealedKitty?: number[];
 };
 
 export type MatchAction =
@@ -38,22 +45,29 @@ const teamOf = (seat: Seat): 0 | 1 => seat % 2 === 0 ? 0 : 1;
 const nextSeat = (seat: Seat, offset = 1) => SEATS[(seat + offset) % 4];
 
 function startDeal(
-  seed: string, levels: [Level, Level], dealNumber: number, dealer: Seat, attempts = 0,
+  seed: string, levels: [Level, Level], dealNumber: number, dealer: Seat, attempts = 0, progressive = false,
 ): Declaration | Game {
   const dealSeed = [seed, "full", dealNumber, attempts].join(":");
   const deck = shuffleDeck(randomSource(dealSeed));
   const level = levels[teamOf(dealer)];
-  if (level === "Joker") return prepareDeal(FULL_RULESET, dealSeed, deck, dealer, { level, suit: null }, levels);
-  return {
+  if (level === "Joker" && !progressive) return prepareDeal(FULL_RULESET, dealSeed, deck, dealer, { level, suit: null }, levels);
+  const round: Declaration = {
     phase: "declare", seed: dealSeed, deck, level, dealer, actor: dealNumber === 1 ? dealer : nextSeat(dealer, 2),
     attempts, remaining: 4, bid: null,
   };
+  return progressive ? beginDraw(round, dealer) : round;
 }
 
-export function newFullMatch(seed = randomBytes(32).toString("hex")): FullMatch {
+export function newFullMatch(seed = randomBytes(32).toString("hex"), progressive = false): FullMatch {
   const levels: FullMatch["levels"] = ["2", "2"];
   const firstSeat = SEATS[randomSource(seed + ":first-seat")(4)];
-  return { ruleset: FULL_RULESET, seed, levels, deals: [], active: startDeal(seed, levels, 1, firstSeat), result: null };
+  return { ruleset: progressive ? FULL_DRAW_RULESET : FULL_RULESET, seed, levels, deals: [],
+    active: startDeal(seed, levels, 1, firstSeat, 0, progressive), result: null };
+}
+
+export function newQuickDraw(seed = randomBytes(32).toString("hex")): FullMatch {
+  const { dealer, levels } = deal(seed);
+  return { ruleset: QUICK_DRAW_RULESET, seed, levels, deals: [], active: startDeal(seed, levels, 1, dealer, 0, true), result: null };
 }
 
 export function declareTrump<S extends TableSeat>(round: Declaration<S>, hand: number[], action: MatchAction): Bid<S> | null {
@@ -69,29 +83,41 @@ export function declareTrump<S extends TableSeat>(round: Declaration<S>, hand: n
   return { seat: round.actor, cards, suit };
 }
 
-function declare(match: FullMatch, round: Declaration, action: MatchAction): FullMatch {
-  const bid = declareTrump(round, playerHands(round.deck)[round.actor], action);
-  if (round.remaining > 1) {
+function declare(match: FullMatch, round: Declaration, action: MatchAction, timing?: DrawTiming): FullMatch {
+  const progress = round.draw && advanceDraw(round, SEATS, action, timing);
+  if (progress && progress.remaining > 0) return { ...match, active: progress };
+  const bid = progress ? progress.bid : declareTrump(round, playerHands(round.deck)[round.actor], action);
+  if (!progress && round.remaining > 1) {
     return { ...match, active: { ...round, bid, remaining: round.remaining - 1, actor: nextSeat(round.actor) } };
   }
 
-  const opening = match.deals.length === 0;
+  const singleRound = match.ruleset === QUICK_DRAW_RULESET;
+  const opening = !singleRound && match.deals.length === 0;
   if (opening && !bid) {
-    return { ...match, active: startDeal(match.seed, match.levels, 1, nextSeat(round.dealer), round.attempts + 1) };
+    return { ...match, active: startDeal(match.seed, match.levels, 1, nextSeat(round.dealer), round.attempts + 1, Boolean(progress)),
+      ...(progress ? { drawDecisions: progress.draw.decisions } : {}) };
   }
   const dealer = opening ? bid!.seat : round.dealer;
-  const suit = bid?.suit ?? printedSuit(round.deck.slice(100).find((card) => printedSuit(card) !== null)!)!;
+  const turned = !bid && round.level !== "Joker" ? turnOverKitty(round.deck) : [];
+  const trump: Trump = round.level === "Joker" ? { level: round.level, suit: null }
+    : { level: round.level, suit: bid?.suit ?? printedSuit(turned.at(-1)!)! };
+  const game = prepareDeal(singleRound ? RULESET : FULL_RULESET, round.seed, round.deck, dealer, trump, match.levels);
+  if (progress) {
+    game.hands = SEATS.map(seat => drawnHand(progress, seat, SEATS));
+    game.hands[dealer].push(...round.deck.slice(100));
+  }
   return {
     ...match,
-    active: prepareDeal(FULL_RULESET, round.seed, round.deck, dealer, { level: round.level, suit }, match.levels),
+    active: game, ...(progress ? { drawDecisions: progress.draw.decisions } : {}),
+    ...(progress && turned.length ? { revealedKitty: turned } : {}),
   };
 }
 
 export function applyMatchAction(
-  match: FullMatch, seat: Seat, action: MatchAction,
+  match: FullMatch, seat: Seat, action: MatchAction, timing?: DrawTiming,
 ): { match: FullMatch; played?: number[] } {
   if (match.result || seat !== match.active.actor) throw new InvalidMove("This seat has no pending turn.");
-  if (match.active.phase === "declare") return { match: declare(match, match.active, action) };
+  if (match.active.phase === "declare") return { match: declare(match, match.active, action, timing) };
   if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
   const { game, played } = playCards(match.active, seat, action.cards);
   if (!game.result) return { match: { ...match, active: game }, played };
@@ -99,34 +125,45 @@ export function applyMatchAction(
   const levels = game.result.finalLevels;
   const deals = [...match.deals, { deal: match.deals.length + 1, dealer: game.dealer, trump: game.trump, result: game.result }];
   const defendersWon = game.result.winner === "defenders";
-  if (defendersWon && game.trump.level === "Joker") {
-    const winningTeam = teamOf(game.dealer);
+  if (match.ruleset === QUICK_DRAW_RULESET || (defendersWon && game.trump.level === "Joker")) {
+    const winner = teamOf(game.dealer);
+    const winningTeam = defendersWon ? winner : winner === 0 ? 1 : 0;
     const placements: Placement[] = SEATS.map((player) => ({
       seat: player, team: teamOf(player), level: levels[teamOf(player)], place: teamOf(player) === winningTeam ? 1 : 3,
     }));
     return { match: { ...match, levels, deals, active: game, result: { winningTeam, placements } }, played };
   }
   const dealer = nextSeat(game.dealer, defendersWon ? 2 : 1);
-  return { match: { ...match, deals, levels, active: startDeal(match.seed, levels, deals.length + 1, dealer) }, played };
+  return { match: { ...match, ...(match.drawDecisions ? { drawDecisions: undefined } : {}), deals, levels,
+    ...(match.revealedKitty ? { revealedKitty: undefined } : {}),
+    active: startDeal(match.seed, levels, deals.length + 1, dealer, 0, match.ruleset === FULL_DRAW_RULESET) }, played };
 }
 
 export function matchPublicView(match: FullMatch) {
   const round = match.active;
   const progress = { ruleset: match.ruleset, deal: match.result ? match.deals.length : match.deals.length + 1,
-    levels: match.levels, completedDeals: match.deals, matchResult: match.result };
+    levels: match.levels, completedDeals: match.deals, matchResult: match.result,
+    ...(match.drawDecisions ? { drawDecisions: match.drawDecisions } : {}),
+    ...(match.revealedKitty ? { revealedKitty: match.revealedKitty } : {}) };
   if (round.phase === "declare") {
-    return { ...progress, phase: round.phase, actor: round.actor, level: round.level, bid: round.bid };
+    return { ...progress, phase: round.phase, actor: round.actor, level: round.level, bid: round.bid,
+      ...(round.draw ? drawView(round, SEATS) : {}) };
   }
   return { ...publicView(round), ...progress };
 }
 
 export function matchSeatView(match: FullMatch, seat: Seat) {
   const round = match.active;
-  const cards = round.phase === "declare" ? playerHands(round.deck)[seat] : round.hands[seat];
+  const cards = round.phase === "declare" ? round.draw ? drawnHand(round, seat, SEATS) : playerHands(round.deck)[seat] : round.hands[seat];
   return { ...matchPublicView(match), seat, hand: cards.map((id) => ({ id, face: cardFace(id) })) };
 }
 
-export function chooseDeclaration(view: { hand: { id: number; face: string }[]; level: Rank; bid: { cards: number[] } | null }): MatchAction {
+export function chooseDeclaration(view: Omit<DrawBidView, "draw" | "hand"> & { hand: { id: number; face: string }[];
+  draw?: DrawBidView["draw"] }): MatchAction {
+  if (view.draw) {
+    const [cards] = drawBids({ ...view, draw: view.draw });
+    return cards ? { type: "declare", cards } : { type: "pass" };
+  }
   const held = view.hand.filter(({ id }) => faceRank(id) === view.level);
   for (const { face } of held) {
     const copies = held.filter((card) => card.face === face).map((card) => card.id);

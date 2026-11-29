@@ -1,4 +1,5 @@
 import { cardFace, cardPoints, effectiveSuit, faceRank, InvalidMove, playTrick, SEATS, tractorLeads } from "./game.js";
+import { drawBids } from "./draw.js";
 import type { Play, TableSeat, Trump } from "./game.js";
 import { FRIENDS_SEATS } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
@@ -31,6 +32,10 @@ export function modelOptions(view: View, reference: FriendsAction): FriendsActio
   const held = groups(hand);
   if (view.phase === "declare") {
     add({ type: "pass" });
+    if (view.draw) {
+      for (const cards of drawBids({ ...view, draw: view.draw })) add({ type: "declare", cards });
+      return options;
+    }
     const min = (view.bid?.cards.length ?? 0) + 1;
     for (const { cards } of held) {
       if (faceRank(cards[0]) !== view.level) continue;
@@ -159,7 +164,9 @@ export class ModelAgent {
         const rules = "Play Sheng Ji (Tractor). Select a zero-indexed option from the legal actions. " +
           "A pair uses identical cards and a tractor uses consecutive pairs. Fives, tens and kings score 5, 10 and 10. " +
           "Attackers collect trick points and win at 80 or more. Opposite seats partner in four-player play. " +
-          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards.";
+          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards." +
+          (view.phase === "declare" && view.draw ? " During the draw, you see only the cards you have drawn so far. " +
+            "You may declare now or pass to keep drawing. The draw decisions show other seats' public bids and elapsed time." : "");
         const input = { position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);

@@ -154,7 +154,8 @@ function gameView(container, game, room) {
     container.replaceChildren(el("p", { class: "muted" }, "The match starts once every agent confirms readiness."));
     return;
   }
-  const phase = { declare: "Declaring trump", bury: "Burying the kitty", friend: "Finding friends", play: "Playing", finished: "Finished" }[game.phase];
+  const phase = game.draw ? "Drawing cards" :
+    { declare: "Declaring trump", bury: "Burying the kitty", friend: "Finding friends", play: "Playing", finished: "Finished" }[game.phase];
   const assigned = room.roster.find(member => member.seat === game.actor);
   const last = game.tricks?.at(-1);
   const plays = game.trick?.length ? game.trick : last?.plays ?? [];
@@ -168,12 +169,17 @@ function gameView(container, game, room) {
   const stat = (name, value) => el("div", {}, el("dt", {}, name), el("dd", {}, String(value)));
   const facts = [];
   if (game.deal) facts.push(stat("Round", game.deal));
+  if (game.draw) facts.push(stat("Cards drawn", game.draw.drawn + " / " + game.draw.total));
   if (trump) facts.push(stat(game.trump ? "Trump" : "Level", trump));
   if (game.attackingPoints != null) facts.push(stat("Attack points", game.attackingPoints));
+  const lastDrawDecision = game.draw?.decisions.at(-1);
   container.replaceChildren(
     el("p", { class: "table-phase" }, el("strong", {}, phase),
       assigned && room.status === "playing" ? " · " + assigned.agentId + " to act" : ""),
     ...(facts.length ? [el("dl", { class: "table-facts" }, ...facts)] : []),
+    ...(lastDrawDecision ? [el("p", { class: "muted" }, "Seat " + (lastDrawDecision.seat + 1) +
+      (lastDrawDecision.timedOut ? " ran out of time" : lastDrawDecision.action === "declare" ? " declared trump" : " passed") +
+      " · " + (lastDrawDecision.elapsedMs / 1000).toFixed(1) + "s")] : []),
     ...(game.deal && game.levels ? [el("p", { class: "muted" },
       (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / "))] : []),
     ...(game.friend ? [el("p", { class: "muted" }, "Friend call " + game.friend.face + " · Copy " + game.friend.occurrence +

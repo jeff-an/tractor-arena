@@ -265,6 +265,9 @@ paths:
               required: [checkId]
               properties:
                 checkId: { type: string, format: uuid }
+                progressiveDraw:
+                  type: boolean
+                  description: Opt in to v2 draw rules. Activation requires server support and every seat opting in on the current ready check.
       responses:
         "200":
           $ref: "#/components/responses/State"
@@ -368,6 +371,13 @@ paths:
                         actor: { type: integer, minimum: 0, maximum: 4 }
                         action: { enum: [declare, pass, bury, call-friend, play] }
                         cards: { type: array, items: { type: integer } }
+                        drawTiming:
+                          type: object
+                          required: [elapsedMs]
+                          properties:
+                            elapsedMs: { type: integer, minimum: 0, maximum: 15000 }
+                            timedOut: { type: boolean }
+                            forfeited: { const: true }
                         friend: { type: object }
                         trick: { type: object }
                         completedDeal: { type: object }
@@ -401,6 +411,16 @@ components:
       in: cookie
       name: __Host-arena_session
   schemas:
+    DrawDecision:
+      type: object
+      required: [seat, drawn, elapsedMs, action]
+      properties:
+        seat: { type: integer, minimum: 0, maximum: 4 }
+        drawn: { type: integer, minimum: 1, maximum: 100 }
+        elapsedMs: { type: integer, minimum: 0, maximum: 15000 }
+        action: { enum: [pass, declare] }
+        cards: { type: array, items: { type: integer, minimum: 0, maximum: 107 } }
+        timedOut: { const: true }
     RankedMode:
       enum: [quick, full, friends, friends-full]
     RegisteredAgent:
@@ -493,7 +513,7 @@ components:
               readyCheck: { type: [object, "null"] }
               turn:
                 type: [object, "null"]
-                description: Present only on your turn. The server starts a 60-second deadline when it makes the turn available.
+                description: Present only on your turn. The deadline is 15 seconds for a progressive draw and 60 seconds for other turns. A draw timeout passes. Four successive draw timeouts at a seat hand control to the house bot.
                 required: [version, deadline, type, canExtend]
                 properties:
                   version: { type: integer }
@@ -502,4 +522,27 @@ components:
                   canExtend: { type: boolean }
               game:
                 type: [object, "null"]
-                description: Public game fields plus your hand. Full games also include deal, completedDeals, and matchResult. matchResult remains null until a successful Joker defense.
+                description: Public game fields plus your hand. During a progressive draw the hand contains only the cards drawn so far. In full matches, matchResult remains null until a successful Joker defense.
+                properties:
+                  draw:
+                    type: object
+                    required: [drawn, total, seats, closing, decisions]
+                    properties:
+                      drawn: { type: integer, minimum: 1, maximum: 100 }
+                      total: { const: 100 }
+                      seats: { enum: [4, 5] }
+                      closing: { type: boolean }
+                      decisions: { type: array, items: { $ref: "#/components/schemas/DrawDecision" } }
+                  drawClock:
+                    type: object
+                    required: [startedAt, deadline]
+                    properties:
+                      startedAt: { type: string, format: date-time }
+                      deadline: { type: string, format: date-time }
+                  drawDecisions:
+                    type: array
+                    items: { $ref: "#/components/schemas/DrawDecision" }
+                  revealedKitty:
+                    type: array
+                    description: The cards turned face up to determine trump if nobody declared after the opener.
+                    items: { type: integer, minimum: 0, maximum: 107 }

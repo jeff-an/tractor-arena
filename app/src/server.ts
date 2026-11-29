@@ -228,7 +228,10 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     await poll(id, token, req, res, url);
   } else if (req.method === "POST" && operation === "ready") {
     const input = await body(req);
-    await store.ack(id, token, validateString(input.checkId, UUID, "checkId").toLowerCase());
+    if (input.progressiveDraw !== undefined && typeof input.progressiveDraw !== "boolean") {
+      throw new ArenaError(400, "progressiveDraw must be a boolean.");
+    }
+    await store.ack(id, token, validateString(input.checkId, UUID, "checkId").toLowerCase(), input.progressiveDraw === true);
     json(res, 200, await store.view(id, token));
   } else if (req.method === "POST" && operation === "recheck") {
     await store.recheck(id, token);

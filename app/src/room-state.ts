@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { applyFriendsAction, chooseFriendsAction, FRIENDS_FULL, FRIENDS_QUICK, FRIENDS_SEATS, friendsSeatView } from "./finding-friends.js";
+import { DRAW_MS } from "./draw.js";
+import { applyFriendsAction, chooseFriendsAction, friendsRuleset, FRIENDS_SEATS, friendsSeatView } from "./finding-friends.js";
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
-import { applyMatchAction, chooseMatchAction, matchSeatView } from "./full-match.js";
+import { applyMatchAction, chooseMatchAction, FULL_DRAW_RULESET, matchSeatView, QUICK_DRAW_RULESET } from "./full-match.js";
 import type { FullMatch } from "./full-match.js";
 import { FULL_RULESET, houseMove, InvalidMove, playCards, seatView, SEATS } from "./game.js";
 import type { Game, TableSeat } from "./game.js";
@@ -42,6 +43,7 @@ export type Member = {
   join_id_hash: string;
   ready_id: string | null;
   game_seat: TableSeat | null;
+  draw_ready_id?: string | null;
   chips: number;
   forfeited: boolean;
 };
@@ -73,9 +75,14 @@ export const modeOf = (room: Pick<Room, "status">): RoomMode => {
 export const tableSeats = (mode: RoomMode) => mode.startsWith("friends") ? FRIENDS_SEATS : SEATS;
 export const initialChips = (mode: RoomMode) => mode.endsWith("full") ? 3 : 1;
 export const roomStatus = (room: Room) => room.status.slice((isRanked(room) ? 7 : 0) + roomPrefixes[modeOf(room)].length) as Status | "closed";
-export const isFriendsState = (game: RoomState): game is FriendsMatch => game.ruleset === FRIENDS_FULL || game.ruleset === FRIENDS_QUICK;
-export const isFullState = (game: RoomState): game is FullMatch => "active" in game && game.ruleset === FULL_RULESET;
+export const isFriendsState = (game: RoomState): game is FriendsMatch => friendsRuleset(game.ruleset);
+export const isFullState = (game: RoomState): game is FullMatch => "active" in game &&
+  [FULL_RULESET, FULL_DRAW_RULESET, QUICK_DRAW_RULESET].includes(game.ruleset);
 export const activeTurn = (game: RoomState) => "active" in game ? game.active : game;
+export const isDrawTurn = (turn: ReturnType<typeof activeTurn>) => turn.phase === "declare" && Boolean(turn.draw);
+export const turnMs = (game: RoomState) => isDrawTurn(activeTurn(game)) ? DRAW_MS : TURN_MS;
+export const drawClock = (game: RoomState, deadline: Date | null) => deadline && isDrawTurn(activeTurn(game))
+  ? { drawClock: { startedAt: after(deadline, -DRAW_MS), deadline } } : {};
 
 export function gameSeatView(game: RoomState, seat: TableSeat) {
   if (isFriendsState(game)) return friendsSeatView(game, seat);
@@ -94,18 +101,24 @@ export function requireMember(seats: Member[], token: string): Member {
   return member;
 }
 
-function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "played" | "timeout"): TurnUpdate {
+function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "played" | "timeout", drawForfeit = false): TurnUpdate {
   const current = room.game!;
-  const actor = activeTurn(current).actor;
+  const turn = activeTurn(current);
+  const actor = turn.actor;
+  const draw = isDrawTurn(turn);
+  const forfeit = room.seats.some(seat => seat.game_seat === actor && seat.forfeited);
+  const timing = draw && room.turn_deadline ? { elapsedMs: forfeit ? 0 :
+    Math.max(0, Math.min(DRAW_MS, DRAW_MS + now.getTime() - room.turn_deadline.getTime())), timedOut: kind === "timeout",
+    ...(drawForfeit ? { forfeited: true } : {}) } : undefined;
   let game: RoomState;
   let played: number[] | undefined;
   if (isFriendsState(current)) {
-    const result = applyFriendsAction(current, current.active.actor, action);
+    const result = applyFriendsAction(current, current.active.actor, action, timing);
     game = result.match;
     played = result.played;
   } else if (isFullState(current)) {
     if (action.type === "call-friend") throw new InvalidMove("This room does not use a friend call.");
-    const result = applyMatchAction(current, current.active.actor, action);
+    const result = applyMatchAction(current, current.active.actor, action, timing);
     game = result.match;
     played = result.played;
   } else {
@@ -115,13 +128,14 @@ function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "playe
   const phase = game.result ? "finished" : "playing";
   const status = statusFor(modeOf(room), phase, isRanked(room));
   const next = activeTurn(game).actor;
-  const deadline = game.result ? null : after(now, room.seats.some((seat) => seat.game_seat === next && seat.forfeited) ? 0 : TURN_MS);
+  const deadline = game.result ? null : after(now, room.seats.some((seat) => seat.game_seat === next && seat.forfeited) ? 0 : turnMs(game));
   return {
     room: { ...room, game, version: room.version + 1, turn_deadline: deadline, extended: false, status },
     kind,
     payload: {
       actor, requested: "cards" in action ? action.cards : [], played, state: game, deadline,
       ...("active" in game ? { action: action.type } : {}),
+      ...(timing ? { drawTiming: timing } : {}),
       ...(action.type === "call-friend" ? { friend: { face: action.face, occurrence: action.occurrence } } : {}),
     },
   };
@@ -132,7 +146,7 @@ export function planAction(room: RoomSnapshot, seat: Member, action: Action, now
   if (!active || !room.turn_deadline || room.version !== action.turnVersion || room.turn_deadline <= now ||
       seat.game_seat !== active.actor || seat.forfeited) throw new ArenaError(409, "This turn is inactive.");
   if (action.type !== "extend") return play(room, now, action, "played");
-  if (room.extended || seat.chips < 1) throw new ArenaError(409, "No time chip is available.");
+  if (isDrawTurn(active) || room.extended || seat.chips < 1) throw new ArenaError(409, "No time chip is available.");
   const changedSeat = { ...seat, chips: seat.chips - 1 };
   const deadline = after(room.turn_deadline, CHIP_MS);
   return {
@@ -148,8 +162,18 @@ export function planTimeout(room: RoomSnapshot, now: Date): TurnUpdate | undefin
   if (!room.game || !room.turn_deadline || room.turn_deadline > now) return undefined;
   const actor = activeTurn(room.game).actor;
   const seat = room.seats.find((member) => member.game_seat === actor)!;
-  const changedSeat = seat.forfeited ? undefined : { ...seat, forfeited: true };
   const game = room.game;
+  const turn = activeTurn(game);
+  if (turn.phase === "declare" && turn.draw && !seat.forfeited) {
+    const previous = turn.draw.decisions.filter(decision => decision.seat === actor).slice(-3);
+    const drawForfeit = previous.length === 3 && previous.every(decision => decision.timedOut);
+    const passed = play(room, now, { type: "pass" }, "timeout", drawForfeit);
+    if (!drawForfeit) return passed;
+    const changedSeat = { ...seat, forfeited: true };
+    return { ...passed, changedSeat, room: { ...passed.room,
+      seats: passed.room.seats.map(member => member.slot === seat.slot ? changedSeat : member) } };
+  }
+  const changedSeat = seat.forfeited ? undefined : { ...seat, forfeited: true };
   const action: FriendsAction = isFriendsState(game) ? chooseFriendsAction(friendsSeatView(game, game.active.actor))
     : isFullState(game) ? chooseMatchAction(matchSeatView(game, game.active.actor)) : { type: "play", cards: houseMove(game) };
   const next = changedSeat ? { ...room, seats: room.seats.map((member) => member.slot === seat.slot ? changedSeat : member) } : room;

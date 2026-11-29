@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { advanceDraw, beginDraw, drawnHand, drawView, turnOverKitty } from "./draw.js";
+import type { DrawDecision, DrawTiming } from "./draw.js";
 import { chooseDeclaration, declareTrump } from "./full-match.js";
 import type { Declaration, MatchAction } from "./full-match.js";
 import {
@@ -9,6 +11,10 @@ import type { Level, Play, Result, Trick, Trump } from "./game.js";
 
 export const FRIENDS_QUICK = "tractor-5p-friends-quick-v1";
 export const FRIENDS_FULL = "tractor-5p-friends-full-v1";
+export const FRIENDS_QUICK_DRAW = "tractor-5p-friends-quick-v2";
+export const FRIENDS_FULL_DRAW = "tractor-5p-friends-full-v2";
+export const friendsRuleset = (ruleset: string) =>
+  [FRIENDS_QUICK, FRIENDS_FULL, FRIENDS_QUICK_DRAW, FRIENDS_FULL_DRAW].includes(ruleset);
 export const FRIENDS_SEATS = [0, 1, 2, 3, 4] as const;
 export type FriendSeat = typeof FRIENDS_SEATS[number];
 const HAND_SIZE = 20;
@@ -36,17 +42,18 @@ type FriendsDeal = {
 type FriendsPlacement = { seat: FriendSeat; level: Level; place: number };
 
 export type FriendsMatch = {
-  ruleset: typeof FRIENDS_QUICK | typeof FRIENDS_FULL;
+  ruleset: typeof FRIENDS_QUICK | typeof FRIENDS_FULL | typeof FRIENDS_QUICK_DRAW | typeof FRIENDS_FULL_DRAW;
   seed: string;
   active: Declaration<FriendSeat> | FriendsDeal;
   levels: Level[];
   deals: { deal: number; dealer: FriendSeat; trump: Trump; result: FriendsScore }[];
   result: { winningSeats: FriendSeat[]; placements: FriendsPlacement[] } | null;
+  drawDecisions?: DrawDecision<FriendSeat>[];
+  revealedKitty?: number[];
 };
 
 const nextSeat = (seat: FriendSeat, offset = 1) => FRIENDS_SEATS[(seat + offset) % FRIENDS_SEATS.length];
 const initialHands = (deck: readonly number[]) => FRIENDS_SEATS.map((seat) => deck.slice(seat * HAND_SIZE, (seat + 1) * HAND_SIZE));
-const kittySuit = (deck: readonly number[]) => printedSuit(deck.slice(DEALT_CARDS).find((card) => printedSuit(card) !== null)!)!;
 const defendersOf = ({ dealer, friend }: FriendsDeal): FriendSeat[] =>
   friend?.seat == null || friend.seat === dealer ? [dealer] : [dealer, friend.seat];
 const attackPoints = (deal: FriendsDeal, defenders = defendersOf(deal)) => deal.pointsBySeat.reduce(
@@ -59,24 +66,24 @@ function prepare(seed: string, deck: number[], dealer: FriendSeat, trump: Trump)
     trick: [], tricks: [], pointsBySeat: FRIENDS_SEATS.map(() => 0) };
 }
 
-function startDeal(seed: string, dealer: FriendSeat, levels: Level[], deal: number, attempts = 0) {
+function startDeal(seed: string, dealer: FriendSeat, levels: Level[], deal: number, attempts = 0, progressive = false) {
   const dealSeed = [seed, "friends", deal, attempts].join(":");
   const deck = shuffleDeck(randomSource(dealSeed));
   const level = levels[dealer];
-  if (level === "Joker") return prepare(dealSeed, deck, dealer, { level, suit: null });
+  if (level === "Joker" && !progressive) return prepare(dealSeed, deck, dealer, { level, suit: null });
   const declaration: Declaration<FriendSeat> = { phase: "declare", seed: dealSeed, deck, level, dealer,
     actor: deal === 1 ? dealer : nextSeat(dealer), attempts, remaining: FRIENDS_SEATS.length, bid: null };
-  return declaration;
+  return progressive ? beginDraw(declaration, dealer) : declaration;
 }
 
-export function newFriendsMatch(full: boolean, seed = randomBytes(32).toString("hex")): FriendsMatch {
+export function newFriendsMatch(full: boolean, seed = randomBytes(32).toString("hex"), progressive = false): FriendsMatch {
   const next = randomSource(seed + ":friends-start");
   const dealer = FRIENDS_SEATS[next(FRIENDS_SEATS.length)];
   const levels = FRIENDS_SEATS.map(() => full ? "2" as const : RANKS[next(RANKS.length)]);
-  const ruleset = full ? FRIENDS_FULL : FRIENDS_QUICK;
-  const deck = full ? null : shuffleDeck(randomSource(seed + ":friends-quick"));
+  const ruleset = progressive ? full ? FRIENDS_FULL_DRAW : FRIENDS_QUICK_DRAW : full ? FRIENDS_FULL : FRIENDS_QUICK;
+  const deck = full || progressive ? null : shuffleDeck(randomSource(seed + ":friends-quick"));
   const active = deck ? prepare(seed, deck, dealer, { level: levels[dealer], suit: SUITS[next(SUITS.length)] })
-    : startDeal(seed, dealer, levels, 1);
+    : startDeal(seed, dealer, levels, 1, 0, progressive);
   return { ruleset, seed, active, levels, deals: [], result: null };
 }
 
@@ -84,7 +91,7 @@ function scoreDeal(match: FriendsMatch, deal: FriendsDeal, last: Trick<FriendSea
   const defendingSeats = defendersOf(deal);
   const score = scoreTricks(deal.trump, deal.kitty, attackPoints(deal, defendingSeats), last, !defendingSeats.includes(last.winner));
   const winners = FRIENDS_SEATS.filter((seat) => defendingSeats.includes(seat) === (score.winner === "defenders"));
-  const full = match.ruleset === FRIENDS_FULL;
+  const full = match.ruleset === FRIENDS_FULL || match.ruleset === FRIENDS_FULL_DRAW;
   const gain = score.winner === "defenders" && defendingSeats.length === 1 ? score.levelsGained * 2 : score.levelsGained;
   const levels = match.levels.map((level, seat) => {
     if (score.jackReset && defendingSeats.some((defender) => defender === seat)) return "2";
@@ -100,20 +107,36 @@ function scoreDeal(match: FriendsMatch, deal: FriendsDeal, last: Trick<FriendSea
     return { ...match, deals, levels, active: { ...deal, phase: "finished", result }, result: { winningSeats, placements } };
   }
   const dealer = FRIENDS_SEATS.map((seat) => nextSeat(deal.dealer, seat + 1)).find((seat) => winners.includes(seat))!;
-  return { ...match, deals, levels, active: startDeal(match.seed, dealer, levels, deals.length + 1) };
+  return { ...match, ...(match.drawDecisions ? { drawDecisions: undefined } : {}), deals, levels,
+    ...(match.revealedKitty ? { revealedKitty: undefined } : {}),
+    active: startDeal(match.seed, dealer, levels, deals.length + 1, 0, match.ruleset === FRIENDS_FULL_DRAW) };
 }
 
-export function applyFriendsAction(match: FriendsMatch, seat: FriendSeat, action: FriendsAction): { match: FriendsMatch; played?: number[] } {
+export function applyFriendsAction(match: FriendsMatch, seat: FriendSeat, action: FriendsAction, timing?: DrawTiming): { match: FriendsMatch; played?: number[] } {
   const round = match.active;
   if (match.result || seat !== round.actor) throw new InvalidMove("This seat has no pending turn.");
   if (round.phase === "declare") {
     if (action.type === "call-friend") throw new InvalidMove("You must declare trump or pass.");
-    const bid = declareTrump(round, initialHands(round.deck)[seat], action);
-    if (round.remaining > 1) return { match: { ...match, active: { ...round, bid, remaining: round.remaining - 1, actor: nextSeat(seat) } } };
-    const opening = match.deals.length === 0;
-    const active = opening && !bid ? startDeal(match.seed, nextSeat(round.dealer), match.levels, 1, round.attempts + 1)
-      : prepare(round.seed, round.deck, opening ? bid!.seat : round.dealer, { level: round.level, suit: bid?.suit ?? kittySuit(round.deck) });
-    return { match: { ...match, active } };
+    const progress = round.draw && advanceDraw(round, FRIENDS_SEATS, action, timing);
+    if (progress && progress.remaining > 0) return { match: { ...match, active: progress } };
+    const bid = progress ? progress.bid : declareTrump(round, initialHands(round.deck)[seat], action);
+    if (!progress && round.remaining > 1) {
+      return { match: { ...match, active: { ...round, bid, remaining: round.remaining - 1, actor: nextSeat(seat) } } };
+    }
+    const opening = match.ruleset !== FRIENDS_QUICK_DRAW && match.deals.length === 0;
+    const finishedDraw = progress ? { drawDecisions: progress.draw.decisions } : {};
+    if (opening && !bid) return { match: { ...match, ...finishedDraw,
+      active: startDeal(match.seed, nextSeat(round.dealer), match.levels, 1, round.attempts + 1, Boolean(progress)) } };
+    const dealer = opening ? bid!.seat : round.dealer;
+    const turned = !bid && round.level !== "Joker" ? turnOverKitty(round.deck) : [];
+    const trump: Trump = round.level === "Joker" ? { level: round.level, suit: null }
+      : { level: round.level, suit: bid?.suit ?? printedSuit(turned.at(-1)!)! };
+    const active = prepare(round.seed, round.deck, dealer, trump);
+    if (progress) {
+      active.hands = FRIENDS_SEATS.map(player => drawnHand(progress, player, FRIENDS_SEATS));
+      active.hands[dealer].push(...round.deck.slice(DEALT_CARDS));
+    }
+    return { match: { ...match, ...finishedDraw, ...(progress && turned.length ? { revealedKitty: turned } : {}), active } };
   }
   if (round.phase === "friend") {
     if (action.type !== "call-friend") throw new InvalidMove("Call a non-trump card to find your partner.");
@@ -150,8 +173,11 @@ export function applyFriendsAction(match: FriendsMatch, seat: FriendSeat, action
 export function friendsPublicView(match: FriendsMatch) {
   const round = match.active;
   const progress = { ruleset: match.ruleset, deal: match.result ? match.deals.length : match.deals.length + 1,
-    levels: match.levels, completedDeals: match.deals, matchResult: match.result, actor: round.actor, dealer: round.dealer };
-  if (round.phase === "declare") return { ...progress, phase: round.phase, level: round.level, bid: round.bid };
+    levels: match.levels, completedDeals: match.deals, matchResult: match.result, actor: round.actor, dealer: round.dealer,
+    ...(match.drawDecisions ? { drawDecisions: match.drawDecisions } : {}),
+    ...(match.revealedKitty ? { revealedKitty: match.revealedKitty } : {}) };
+  if (round.phase === "declare") return { ...progress, phase: round.phase, level: round.level, bid: round.bid,
+    ...(round.draw ? drawView(round, FRIENDS_SEATS) : {}) };
   return { ...progress, phase: round.phase, trump: round.trump, friend: round.friend, defendingSeats: defendersOf(round),
     handSizes: round.hands.map((hand) => hand.length), trick: round.trick, tricks: round.tricks, pointsBySeat: round.pointsBySeat,
     attackingPoints: round.result?.attackingPoints ?? attackPoints(round), result: round.result };
@@ -159,12 +185,12 @@ export function friendsPublicView(match: FriendsMatch) {
 
 export function friendsSeatView(match: FriendsMatch, seat: FriendSeat) {
   const round = match.active;
-  const cards = round.phase === "declare" ? initialHands(round.deck)[seat] : round.hands[seat];
+  const cards = round.phase === "declare" ? round.draw ? drawnHand(round, seat, FRIENDS_SEATS) : initialHands(round.deck)[seat] : round.hands[seat];
   return { ...friendsPublicView(match), seat, hand: cards.map((id) => ({ id, face: cardFace(id) })) };
 }
 
 export function isFriendsView(view: { ruleset: string }): view is ReturnType<typeof friendsSeatView> {
-  return view.ruleset === FRIENDS_FULL || view.ruleset === FRIENDS_QUICK;
+  return friendsRuleset(view.ruleset);
 }
 
 export function chooseFriendsAction(view: ReturnType<typeof friendsSeatView>): FriendsAction {

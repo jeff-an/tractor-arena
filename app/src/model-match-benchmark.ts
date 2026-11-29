@@ -3,12 +3,13 @@ import { applyFriendsAction, chooseFriendsAction, friendsSeatView, isFriendsView
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch } from "./full-match.js";
 import type { FullMatch } from "./full-match.js";
-import { cardFace, FULL_RULESET, randomSource, SEATS, shuffled } from "./game.js";
+import { cardFace, randomSource, SEATS, shuffled } from "./game.js";
 import { VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
 import { rankEntries } from "./model-benchmark.js";
 import type { ModelBoard } from "./model-benchmark.js";
 import { ratingChanges, START_RATING } from "./rating.js";
+import { isFriendsState } from "./room-state.js";
 import type { RoomMode } from "./room-state.js";
 
 export const PILOT_PROTOCOLS = {
@@ -76,8 +77,8 @@ function actionDescription(action: FriendsAction) {
 }
 
 export function pilotTurn(match: Match, turn: number) {
-  const view = match.ruleset === FULL_RULESET ? matchSeatView(match, match.active.actor)
-    : friendsSeatView(match, match.active.actor);
+  const view = isFriendsState(match) ? friendsSeatView(match, match.active.actor)
+    : matchSeatView(match, match.active.actor);
   const reference = isFriendsView(view) ? chooseFriendsAction(view) : chooseMatchAction(view);
   const options = shuffled(modelOptions(view, reference), randomSource(match.seed + ":options:" + turn));
   const { hand, completedDeals: _, matchResult: _2, ...state } = view;
@@ -87,7 +88,7 @@ export function pilotTurn(match: Match, turn: number) {
 }
 
 export function playPilot(match: Match, action: FriendsAction): Match {
-  if (match.ruleset !== FULL_RULESET) return applyFriendsAction(match, match.active.actor, action).match;
+  if (isFriendsState(match)) return applyFriendsAction(match, match.active.actor, action).match;
   if (action.type === "call-friend") throw new Error("Four-player matches have fixed partners.");
   return applyMatchAction(match, match.active.actor, action).match;
 }

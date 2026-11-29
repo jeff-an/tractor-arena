@@ -1,6 +1,6 @@
 import type { FriendsAction } from "./finding-friends.js";
 import type { MatchEvent } from "./replay.js";
-import { activeTurn, gameSeatView, initialChips, isRanked, modeOf } from "./room-state.js";
+import { activeTurn, drawClock, gameSeatView, initialChips, isDrawTurn, isRanked, modeOf } from "./room-state.js";
 import type { RoomSnapshot } from "./room-state.js";
 
 type Phase = ReturnType<typeof activeTurn>["phase"];
@@ -43,23 +43,27 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
       if (event.version !== lastVersion + 1 || event.kind === "started" || !game || game.result) {
         throw new Error("The match archive is out of order.");
       }
-      const { actor, phase } = activeTurn(game);
+      const turn = activeTurn(game);
+      const { actor, phase } = turn;
+      const draw = isDrawTurn(turn);
       const available = chips.get(actor);
       if (available === undefined) throw new Error("The match archive refers to an unknown seat.");
       const action = recordedAction(event, phase);
       const wasForfeited = forfeited.has(actor);
       yield { kind: "decision", version: event.version, recordedAt: event.recorded_at,
         seat: actor, source: event.kind === "timeout" ? "house" : "agent",
-        observation: { version: lastVersion, game: gameSeatView(game, actor), chips: available, forfeited: wasForfeited,
-          turn: !wasForfeited && deadline ? { version: lastVersion, deadline, type: phase, canExtend: !extended && available > 0 } : null },
-        action, ...(event.payload.played ? { played: event.payload.played } : {}) } as const;
+        observation: { version: lastVersion, game: { ...gameSeatView(game, actor), ...drawClock(game, deadline ? new Date(deadline) : null) },
+          chips: available, forfeited: wasForfeited,
+          turn: !wasForfeited && deadline ? { version: lastVersion, deadline, type: phase, canExtend: !draw && !extended && available > 0 } : null },
+        action, ...(event.payload.drawTiming ? { drawTiming: event.payload.drawTiming } : {}),
+        ...(event.payload.played ? { played: event.payload.played } : {}) } as const;
       if (event.kind === "extended") {
         chips.set(actor, available - 1);
       } else {
         game = event.payload.state;
         if (!game) throw new Error("The match archive is missing a game snapshot.");
       }
-      if (event.kind === "timeout") forfeited.add(actor);
+      if (event.kind === "timeout" && (!draw || event.payload.drawTiming?.forfeited)) forfeited.add(actor);
     }
     extended = event.kind === "extended";
     lastVersion = event.version;
