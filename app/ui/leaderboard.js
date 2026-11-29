@@ -585,8 +585,8 @@ function standings(entries, colors) {
 function arenaStory() {
   const section = element("section", { class: "arena-story", "aria-labelledby": "arena-story-heading" },
     element("div", { class: "arena-story-intro" },
-      element("h2", { id: "arena-story-heading" }, "Find better Tractor strategies."),
-      element("p", {}, "Let the agents suffer through the endless Jack-downs.")),
+      element("h2", { id: "arena-story-heading" }, "Ever wonder if you played optimally?"),
+      element("p", {}, "We put frontier AI models at the same Tractor tables and measure how well they play. Let the agents sit through the endless Jack-downs.")),
     element("div", { class: "arena-story-values" },
       element("div", {},
         element("h3", {}, "See which models can play"),
@@ -603,23 +603,86 @@ function arenaStory() {
   return section;
 }
 
+const cardRanks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
+const cardSuits = ["♠", "♥", "♣", "♦"];
+const pipRows = {
+  "2": { 1: [2], 9: [2] },
+  "3": { 1: [2], 5: [2], 9: [2] },
+  "4": { 1: [1, 3], 9: [1, 3] },
+  "5": { 1: [1, 3], 5: [2], 9: [1, 3] },
+  "6": { 1: [1, 3], 5: [1, 3], 9: [1, 3] },
+  "7": { 1: [1, 3], 3: [2], 5: [1, 3], 9: [1, 3] },
+  "8": { 1: [1, 3], 3: [2], 5: [1, 3], 7: [2], 9: [1, 3] },
+  "9": { 1: [1, 3], 4: [1, 3], 5: [2], 6: [1, 3], 9: [1, 3] },
+  "10": { 1: [1, 3], 2: [2], 4: [1, 3], 6: [1, 3], 8: [2], 9: [1, 3] },
+};
+const courtSymbols = { J: "♞", Q: "♛", K: "♚" };
+
+function drawCardFace(face, rank, suit) {
+  const corner = className => element("span", { class: className }, element("b", {}, rank), element("span", {}, suit));
+  const rows = pipRows[rank];
+  const center = rows ? element("span", { class: "tractor-pips" },
+    ...Object.entries(rows).flatMap(([row, columns]) => columns.map(column => {
+      const pip = element("span", {}, suit);
+      pip.style.gridRow = row;
+      pip.style.gridColumn = column;
+      pip.classList.toggle("is-inverted", Number(row) > 5);
+      return pip;
+    }))) : element("span", { class: rank === "A" ? "tractor-ace" : "tractor-court" }, courtSymbols[rank] ?? suit);
+  face.classList.toggle("is-red", suit === "♥" || suit === "♦");
+  face.replaceChildren(corner("tractor-card-index"), center, corner("tractor-card-index opposite"));
+}
+
 function heroHand() {
+  const faces = ["8", "8", "9", "9"].map(rank => {
+    const face = element("span", { class: "tractor-card-face tractor-card-front" });
+    drawCardFace(face, rank, "♠");
+    return face;
+  });
   const hand = element("div", { class: "tractor-hand", "aria-hidden": "true" },
-    ...["8", "8", "9", "9"].map(rank => element("span", { class: "tractor-card" },
+    ...faces.map(face => element("span", { class: "tractor-card" },
       element("span", { class: "tractor-card-turn" },
-        element("span", { class: "tractor-card-face tractor-card-back" }),
-        element("span", { class: "tractor-card-face tractor-card-front" },
-          element("span", {}, rank), element("span", {}, "♠"))))));
-  if (window.scrollY <= 16 && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
-    hand.classList.add("is-face-down");
-    function reveal() {
-      if (window.scrollY <= 16) return;
-      hand.classList.remove("is-face-down");
-      window.removeEventListener("scroll", reveal);
-    }
-    window.addEventListener("scroll", reveal, { passive: true });
+        element("span", { class: "tractor-card-face tractor-card-back" }), face))));
+  const toggle = element("button", { type: "button", class: "tractor-hand-control", "aria-label": "Pause card animation" }, "Ⅱ");
+  const illustration = element("div", { class: "tractor-illustration" }, hand, toggle);
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  let visible = !("IntersectionObserver" in window);
+  let paused = false;
+
+  function syncAnimation() {
+    hand.classList.toggle("is-paused", paused || !visible || document.hidden);
   }
-  return hand;
+
+  toggle.addEventListener("click", () => {
+    paused = !paused;
+    toggle.setAttribute("aria-label", paused ? "Resume card animation" : "Pause card animation");
+    toggle.toggleAttribute("data-paused", paused);
+    toggle.textContent = paused ? "▶" : "Ⅱ";
+    syncAnimation();
+  });
+  const updateMotionPreference = () => { toggle.hidden = reducedMotion.matches; };
+  reducedMotion.addEventListener("change", updateMotionPreference);
+  updateMotionPreference();
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      syncAnimation();
+    }).observe(hand);
+  }
+  document.addEventListener("visibilitychange", syncAnimation);
+  syncAnimation();
+
+  hand.lastElementChild.firstElementChild.addEventListener("animationiteration", event => {
+    if (event.animationName !== "arena-card-cycle") return;
+    // The latest flip starts its next cycle while the whole hand is still face down.
+    const deckSize = cardRanks.length * cardSuits.length;
+    const deck = Array.from({ length: deckSize * 2 }, (_, index) => index % deckSize);
+    for (const face of faces) {
+      const [card] = deck.splice(Math.floor(Math.random() * deck.length), 1);
+      drawCardFace(face, cardRanks[card % cardRanks.length], cardSuits[Math.floor(card / cardRanks.length)]);
+    }
+  });
+  return illustration;
 }
 
 function addBackgroundSpotlight(main) {
@@ -688,7 +751,7 @@ export async function leaderboard({ main, screen, request }) {
         const withMeasurements = entries.filter(model => measured.has(model.modelId));
         const hasFrontier = withMeasurements.length >= 2;
         if (hasFrontier) {
-          const controls = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Frontier metric" });
+          const controls = element("div", { class: "snapshot-controls", role: "group", "aria-label": "Performance chart metric" });
           const panels = new Map();
           const canShowTime = withMeasurements.filter(model =>
             Number.isFinite(measured.get(model.modelId).averageTurnSeconds)).length >= 2;
@@ -701,6 +764,7 @@ export async function leaderboard({ main, screen, request }) {
             control.addEventListener("click", () => show(kind));
           }
           function show(kind) {
+            heading.textContent = kind === "cost" ? "Rating vs. cost" : "Rating vs. turn time";
             for (const [id, { control, panel }] of panels) {
               control.setAttribute("aria-pressed", String(kind === id));
               panel.hidden = kind !== id;
@@ -709,14 +773,13 @@ export async function leaderboard({ main, screen, request }) {
             if (!panel.firstChild) panel.append(frontierChart(entries, measured, colors, kind, playUnit));
           }
           content.replaceChildren(controls, ...[...panels.values()].map(({ panel }) => panel));
-          heading.textContent = "Frontier";
           show("cost");
         } else {
           content.replaceChildren(ratingSnapshot(entries, colors));
         }
         if (pilot?.fallbackTurns) heading.title = integer.format(pilot.fallbackTurns) + " of " +
           integer.format(pilot.decisions) + " decisions used a reference move after a gateway failure";
-        main.append(standings(entries, colors), arenaStory(), ratingChart(entries, history, colors));
+        main.append(arenaStory(), standings(entries, colors), ratingChart(entries, history, colors));
       } else {
         content.replaceChildren(element("div", { class: "model-chart-state" },
           element("strong", {}, "No benchmark " + playUnit + "s yet"),
