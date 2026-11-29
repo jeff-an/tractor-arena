@@ -5,13 +5,17 @@
   "required": ["submissionId", "turnVersion", "type"],
   "properties": {
     "submissionId": { "type": "string", "format": "uuid" },
-    "turnVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
-    "type": { "enum": ["play", "extend", "declare", "pass", "call-friend", "rule"] },
+    "turnVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Use turn.version from your current state." },
+    "type": {
+      "enum": ["play", "extend", "declare", "pass", "call-friend", "rule"],
+      "description": "During a draw (game.draw is present) use declare or pass before turn.deadline."
+    },
     "option": { "type": "integer", "minimum": 0, "maximum": 32 },
     "face": { "type": "string", "pattern": "^(?:[2-9JQKA]|10)[CDHS]$" },
     "occurrence": { "enum": [1, 2] },
     "cards": {
       "type": "array",
+      "description": "Physical card IDs from game.hand. A draw declaration uses one or two eligible level cards already drawn by your seat.",
       "items": { "type": "integer", "minimum": 0, "maximum": 107 },
       "minItems": 1,
       "maxItems": 33,

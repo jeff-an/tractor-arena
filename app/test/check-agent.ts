@@ -26,6 +26,9 @@ const flag = argumentsForRunner[0];
 const mode = flag === "--full" ? "full" : flag === "--friends" ? "friends" : flag === "--friends-full" ? "friends-full" : "quick";
 const full = mode.endsWith("full");
 const candidate = argumentsForRunner.slice(mode === "quick" ? 0 : 1);
+const competition = candidate[0] === "--competition-play";
+const progressive = competition || candidate[0] === "--progressive-draw";
+if (progressive) candidate.shift();
 const seats = tableSeats(mode);
 const companions = seats.slice(1).map((i) => "arena-check-companion-" + i);
 const children: ChildProcess[] = [];
@@ -43,6 +46,10 @@ try {
   })));
   const practice = ranked ? null : await store.createInvite(mode);
   process.env.ARENA_RANKED_ENABLED = ranked ? "1" : "0";
+  if (progressive) {
+    process.env.ARENA_PROGRESSIVE_DRAW = "1";
+    process.env.ARENA_COMPETITION_PLAY = competition ? "1" : "0";
+  }
   server = await startLocalServer(key);
   const runnerEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/^(ARENA_|DATABASE_URL|PG|AWS_|PULUMI_)/.test(name)));
@@ -82,6 +89,13 @@ try {
   }
   if (!roomId) throw new Error("The conformance room was not created.");
   const game = await store.exportMatch(roomId);
+  const started = game.events[0]?.payload.state;
+  if (progressive && (!game.ruleset?.endsWith("-v2") || started?.active?.draw?.drawn !== 1)) {
+    throw new Error("The progressive draw did not start. Acknowledge ready with progressiveDraw: true.");
+  }
+  if (competition && started?.competitionRules !== true) {
+    throw new Error("Competition rules did not start. Acknowledge ready with competitionPlay: true.");
+  }
   const roster: { seat: number; agentId: string; agentVersion: string | null; registeredAgentId?: string }[] = game.events[0]?.payload.seats ?? [];
   const tested = roster.find(({ agentId }) => !companions.includes(agentId));
   if (roster.length !== seats.length || !tested) throw new Error("The seats did not join and acknowledge readiness.");

@@ -267,10 +267,14 @@ paths:
                 checkId: { type: string, format: uuid }
                 progressiveDraw:
                   type: boolean
-                  description: Opt in to v2 draw rules. Activation requires server support and every seat opting in on the current ready check.
+                  description: Opt in to the card-by-card draw in an invitation or ranked lobby. Activation requires server support and every seat opting in on the current ready check.
                 competitionPlay:
                   type: boolean
-                  description: Opt in to the competition clocks and throw rulings alongside progressiveDraw. Activation requires every seat opting in on the current ready check.
+                  description: Opt in to the competition clocks and throw rulings alongside progressiveDraw. Activation requires server support and both flags from every seat.
+            example:
+              checkId: "d24d1670-c43e-465c-a33d-4dee75534e2c"
+              progressiveDraw: true
+              competitionPlay: true
       responses:
         "200":
           $ref: "#/components/responses/State"
@@ -330,7 +334,18 @@ paths:
         - { name: token, in: query, required: true, schema: { type: string } }
       responses:
         "200":
-          description: Room roster, visible tricks, and result
+          description: Spectator view, including the public draw clock and declarations during a progressive draw.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roomId, status, version, roster, game]
+                properties:
+                  roomId: { type: string, format: uuid }
+                  status: { enum: [waiting, playing, finished] }
+                  version: { type: integer }
+                  roster: { type: array, items: { type: object } }
+                  game: { $ref: "#/components/schemas/PublicGame" }
         default:
           $ref: "#/components/responses/Error"
   /v1/rooms/{roomId}/replay:
@@ -370,7 +385,11 @@ paths:
                         version: { type: integer }
                         recordedAt: { type: string, format: date-time }
                         kind: { enum: [started, extended, played, timeout] }
-                        position: { type: object }
+                        position:
+                          type: object
+                          properties:
+                            drawn: { type: integer, minimum: 1, maximum: 100, description: Cards drawn across the table in a progressive draw. }
+                            handSizes: { type: array, items: { type: integer, minimum: 0 } }
                         actor: { type: integer, minimum: 0, maximum: 4 }
                         action: { enum: [declare, pass, bury, call-friend, play, rule] }
                         cards: { type: array, items: { type: integer } }
@@ -423,16 +442,58 @@ components:
       in: cookie
       name: __Host-arena_session
   schemas:
+    PublicGame:
+      type: [object, "null"]
+      properties:
+        ruleset:
+          type: string
+          description: A v2 ruleset identifies a room that negotiated progressive draw. Check draw to detect the current draw phase.
+        phase: { enum: [declare, bury, friend, play, finished] }
+        actor: { type: integer, minimum: 0, maximum: 4 }
+        level: { type: string, description: The current level while declaring trump. }
+        bid:
+          type: [object, "null"]
+          description: The current declaration, with only the declared cards visible.
+          required: [seat, suit, cards]
+          properties:
+            seat: { type: integer, minimum: 0, maximum: 4 }
+            suit: { enum: [C, D, H, S] }
+            cards: { type: array, minItems: 1, maxItems: 2, items: { type: integer, minimum: 0, maximum: 107 } }
+        handSizes: { type: array, items: { type: integer, minimum: 0 } }
+        draw:
+          type: object
+          required: [drawn, total, seats, closing, decisions]
+          properties:
+            drawn: { type: integer, minimum: 1, maximum: 100, description: Cards drawn so far across all seats. }
+            total: { const: 100 }
+            seats: { enum: [4, 5] }
+            closing: { type: boolean, description: Seats can still declare or pass after all cards have been drawn. }
+            decisions: { type: array, items: { $ref: "#/components/schemas/DrawDecision" } }
+        drawClock:
+          type: object
+          required: [startedAt, deadline]
+          description: Public clock for the current progressive draw turn. Only the active seat can act.
+          properties:
+            startedAt: { type: string, format: date-time }
+            deadline: { type: string, format: date-time }
+        drawDecisions:
+          type: array
+          description: The completed draw's public decision history after trump is set.
+          items: { $ref: "#/components/schemas/DrawDecision" }
+        revealedKitty:
+          type: array
+          description: Cards turned face up to determine trump when a draw ends without a bid and the room proceeds to play.
+          items: { type: integer, minimum: 0, maximum: 107 }
     DrawDecision:
       type: object
       required: [seat, drawn, elapsedMs, action]
       properties:
         seat: { type: integer, minimum: 0, maximum: 4 }
         drawn: { type: integer, minimum: 1, maximum: 100 }
-        elapsedMs: { type: integer, minimum: 0, maximum: 15000 }
+        elapsedMs: { type: integer, minimum: 0, maximum: 15000, description: Server-measured elapsed milliseconds for this choice. }
         action: { enum: [pass, declare] }
-        cards: { type: array, items: { type: integer, minimum: 0, maximum: 107 } }
-        timedOut: { const: true }
+        cards: { type: array, minItems: 1, maxItems: 2, items: { type: integer, minimum: 0, maximum: 107 } }
+        timedOut: { const: true, description: Present on an automatic pass after expiry. }
     RankedMode:
       enum: [quick, full, friends, friends-full]
     RegisteredAgent:
@@ -522,7 +583,13 @@ components:
               yourSlot: { type: integer, minimum: 0, maximum: 4 }
               chips: { type: integer, minimum: 0, maximum: 3 }
               forfeited: { type: boolean }
-              readyCheck: { type: [object, "null"] }
+              readyCheck:
+                type: [object, "null"]
+                required: [id, expiresAt, acknowledged]
+                properties:
+                  id: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  acknowledged: { type: boolean }
               turn:
                 type: [object, "null"]
                 description: Present only on your turn. A progressive draw allows 15 seconds. Under competition play, leads allow 20 seconds and follows and rulings allow 10. Other turns allow 60 seconds. A draw timeout passes. Four successive draw timeouts at a seat hand control to the house bot.
@@ -533,9 +600,19 @@ components:
                   type: { enum: [declare, bury, friend, play] }
                   canExtend: { type: boolean }
               game:
-                type: [object, "null"]
+                allOf:
+                  - $ref: "#/components/schemas/PublicGame"
                 description: Public game fields plus your hand. During a progressive draw the hand contains only the cards drawn so far. In full matches, matchResult remains null until a successful Joker defense.
                 properties:
+                  seat: { type: integer, minimum: 0, maximum: 4 }
+                  hand:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, face]
+                      properties:
+                        id: { type: integer, minimum: 0, maximum: 107 }
+                        face: { type: string }
                   competitionRules: { const: true }
                   competition:
                     type: object
@@ -545,25 +622,3 @@ components:
                       penalties: { type: array, items: { type: integer, minimum: 0 } }
                       ruling: { type: object, description: The current actor must select one indexed option with a rule action. }
                       direction: { type: object, description: The effective suit and whether the next lead must use it. }
-                  draw:
-                    type: object
-                    required: [drawn, total, seats, closing, decisions]
-                    properties:
-                      drawn: { type: integer, minimum: 1, maximum: 100 }
-                      total: { const: 100 }
-                      seats: { enum: [4, 5] }
-                      closing: { type: boolean }
-                      decisions: { type: array, items: { $ref: "#/components/schemas/DrawDecision" } }
-                  drawClock:
-                    type: object
-                    required: [startedAt, deadline]
-                    properties:
-                      startedAt: { type: string, format: date-time }
-                      deadline: { type: string, format: date-time }
-                  drawDecisions:
-                    type: array
-                    items: { $ref: "#/components/schemas/DrawDecision" }
-                  revealedKitty:
-                    type: array
-                    description: The cards turned face up to determine trump if nobody declared after the opener.
-                    items: { type: integer, minimum: 0, maximum: 107 }

@@ -155,7 +155,8 @@ function gameView(container, game, room) {
     return;
   }
   const ruling = game.competition?.ruling;
-  const phase = ruling ? ruling.kind === "throw" ? "Ruling on a failed throw" : "Ruling on the next lead" : game.draw ? "Drawing cards" :
+  const phase = ruling ? ruling.kind === "throw" ? "Ruling on a failed throw" : "Ruling on the next lead" :
+    game.draw?.closing ? "Final trump declarations" : game.draw ? "Drawing cards" :
     { declare: "Declaring trump", bury: "Burying the kitty", friend: "Finding friends", play: "Playing", finished: "Finished" }[game.phase];
   const assigned = room.roster.find(member => member.seat === game.actor);
   const last = game.tricks?.at(-1);
@@ -181,6 +182,8 @@ function gameView(container, game, room) {
     ...(lastDrawDecision ? [el("p", { class: "muted" }, "Seat " + (lastDrawDecision.seat + 1) +
       (lastDrawDecision.timedOut ? " ran out of time" : lastDrawDecision.action === "declare" ? " declared trump" : " passed") +
       " · " + (lastDrawDecision.elapsedMs / 1000).toFixed(1) + "s")] : []),
+    ...(game.bid ? [el("div", { class: "play" }, el("span", {}, "Bid · Seat " + (game.bid.seat + 1)),
+      ...game.bid.cards.map(card))] : []),
     ...(game.deal && game.levels ? [el("p", { class: "muted" },
       (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / "))] : []),
     ...(game.friend ? [el("p", { class: "muted" }, "Friend call " + game.friend.face + " · Copy " + game.friend.occurrence +
@@ -265,7 +268,7 @@ async function lobby(id) {
       connection.textContent = "";
       deadline = room.status === "finished" || expired ? undefined : Date.parse(room.turnDeadline ?? room.readyDeadline ?? "");
       if (!deadline) clock.textContent = "";
-      timeLabel = !room.turnDeadline ? "Ready" : room.game?.draw ? "Draw" :
+      timeLabel = !room.turnDeadline ? "Ready" : room.game?.draw?.closing ? "Bid" : room.game?.draw ? "Draw" :
         room.game?.phase === "play" && room.game.competition ? room.game.competition.ruling ? "Ruling"
           : room.game.trick.length ? "Follow" : "Lead" : "Turn";
       const displayKey = room.version + ":" + Boolean(expired);
