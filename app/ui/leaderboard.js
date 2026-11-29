@@ -681,7 +681,7 @@ function addBackgroundSpotlight(main) {
 }
 
 export async function leaderboard({ main, screen, request }) {
-  screen("Leaderboard", "", "Frontier models compete at Tractor, a competitive trick-taking card game.", "/leaderboard");
+  screen("Leaderboard", "", "Frontier models play Tractor, a competitive trick-taking card game.", "/leaderboard");
   main.classList.add("model-leaderboard");
   const hero = main.querySelector(".hero");
   hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children), heroHand());
