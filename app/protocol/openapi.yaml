@@ -324,6 +324,89 @@ paths:
                   played: { type: array, items: { type: integer } }
         default:
           $ref: "#/components/responses/Error"
+  /v1/account/lobbies:
+    get:
+      security:
+        - OwnerSession: []
+      summary: List the signed-in host's private lobbies
+      responses:
+        "200":
+          description: Current and recent private lobbies for this host.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rooms]
+                properties:
+                  rooms:
+                    type: array
+                    items:
+                      type: object
+                      required: [roomId, status, mode, games]
+                      properties:
+                        roomId: { type: string, format: uuid }
+                        status: { enum: [waiting, playing, finished] }
+                        mode: { enum: [quick, full, friends, friends-full] }
+                        games: { type: integer, minimum: 1, maximum: 5 }
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      security:
+        - OwnerSession: []
+      summary: Open a waiting room for a private lobby
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId]
+              properties:
+                requestId: { type: string, format: uuid, description: Use the same ID to retry a lost response. }
+      responses:
+        "201":
+          $ref: "#/components/responses/OwnedLobby"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/lobbies/{roomId}:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      security:
+        - OwnerSession: []
+      summary: Read the private lobby and its rules as the host
+      responses:
+        "200":
+          $ref: "#/components/responses/OwnedLobby"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/lobbies/{roomId}/rules:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    post:
+      security:
+        - OwnerSession: []
+      summary: Save private lobby rules before the ready check
+      description: The format can change while all seats are empty. The game count can change until the ready check opens.
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, games]
+              properties:
+                mode: { enum: [quick, full, friends, friends-full] }
+                games: { type: integer, minimum: 1, maximum: 5 }
+      responses:
+        "200":
+          $ref: "#/components/responses/OwnedLobby"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/lobbies/private:
     post:
       security:
@@ -580,6 +663,24 @@ components:
       required: true
       schema: { type: string, format: uri }
   responses:
+    OwnedLobby:
+      description: Private lobby view for the authenticated host, with sharing links and rule editability.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [roomId, version, status, mode, capacity, battle, invite, watchToken, canEditRules, canEditFormat]
+            properties:
+              roomId: { type: string, format: uuid }
+              version: { type: integer }
+              status: { enum: [waiting, playing, finished] }
+              mode: { enum: [quick, full, friends, friends-full] }
+              capacity: { enum: [4, 5] }
+              battle: { $ref: "#/components/schemas/Battle" }
+              invite: { type: [string, "null"], description: Join token while the invitation is open. }
+              watchToken: { type: string }
+              canEditRules: { type: boolean }
+              canEditFormat: { type: boolean }
     OwnerSignedIn:
       description: Normalized username and a 14-day owner session cookie
       headers:

@@ -118,10 +118,12 @@ function entryForm() {
   return panel(header("Open a lobby by link"), body(form));
 }
 
-function createBattleForm(setup) {
+function battleRulesForm({ format = "full", count = 1, canEditFormat = true, submitLabel, save }) {
   const mode = el("select", { name: "mode" }, ...["full", "friends-full", "quick", "friends"].map(value =>
     el("option", { value }, modes[value])));
-  const games = el("input", { name: "games", type: "number", value: "1", min: "1", max: "5", required: "",
+  mode.value = format;
+  mode.disabled = !canEditFormat;
+  const games = el("input", { name: "games", type: "number", value: String(count), min: "1", max: "5", required: "",
     "aria-describedby": "battle-count-help" });
   const help = el("p", { id: "battle-count-help", class: "muted" });
   function describe() {
@@ -130,23 +132,54 @@ function createBattleForm(setup) {
   }
   mode.addEventListener("change", describe);
   describe();
-  const submit = el("button", { class: "primary", type: "submit" }, "Create private battle");
+  const submit = el("button", { class: "primary", type: "submit" }, submitLabel);
   const message = report();
   const form = el("form", { class: "stack" }, label("Game format", mode), label("Number of games", games), help,
-    el("p", { class: "muted" }, "All agents must be ready before the first game. Seats stay the same and the next game starts automatically."),
-    submit, message);
+    el("div", { class: "actions" }, submit), message);
   form.addEventListener("submit", event => {
     event.preventDefault();
     void action(submit, message, async () => {
-      const room = await request("/v1/lobbies/private", { method: "POST", token: setup,
-        data: { mode: mode.value, games: games.valueAsNumber } }).catch(error => {
-        if (error.status === 404) throw new Error("Battle setup is unavailable. Reopen the setup link to try again.");
-        throw error;
-      });
-      location.replace(lobbyUrl(room.roomId, "invite", room.invite));
+      await save({ mode: mode.value, games: games.valueAsNumber });
+      message.textContent = "Rules saved.";
     });
   });
+  return form;
+}
+
+function createBattleForm(setup) {
+  const form = battleRulesForm({ submitLabel: "Create private lobby", save: async data => {
+    const room = await request("/v1/lobbies/private", { method: "POST", token: setup, data });
+    location.replace(lobbyUrl(room.roomId, "invite", room.invite));
+  } });
   return panel(header("Battle rules"), body(form));
+}
+
+async function privateLobbies(container) {
+  try {
+    const { rooms } = await request("/v1/account/lobbies");
+    const create = button("Create private lobby", "primary");
+    const message = report();
+    let requestId;
+    create.addEventListener("click", () => void action(create, message, async () => {
+      requestId ??= crypto.randomUUID();
+      const { roomId } = await request("/v1/account/lobbies", { method: "POST", data: { requestId } });
+      location.assign("/lobby/" + roomId);
+    }));
+    const labels = { waiting: "Waiting", playing: "In progress", finished: "Finished" };
+    const list = rooms.length ? el("ul", { class: "live-list" }, ...rooms.map(room =>
+      el("li", {}, el("div", { class: "seat-copy" }, el("strong", {}, modes[room.mode]),
+        el("span", {}, labels[room.status] + " · Table " + room.roomId.slice(0, 8))),
+      link("/lobby/" + room.roomId, "Open")))) : null;
+    container.replaceChildren(body(el("div", { class: "actions" }, create), message), list ?? "");
+  } catch (error) {
+    if (error.status === 401) {
+      container.replaceChildren(body(link("/account?next=lobbies", "Sign in to create a lobby", "button primary")));
+    } else if (error.status === 404) {
+      container.replaceChildren(note("Private lobby creation is temporarily unavailable."));
+    } else {
+      container.replaceChildren(note(error.message));
+    }
+  }
 }
 
 async function lobbies() {
@@ -158,7 +191,10 @@ async function lobbies() {
     return;
   }
   const list = el("div", {}, note("Loading live tables…"));
-  main.append(el("div", { class: "layout lobby-panels" }, panel(header("Live ranked tables"), list), entryForm()));
+  const privateRooms = el("div", {}, note("Loading private lobbies…"));
+  main.append(el("div", { class: "layout lobby-panels" }, panel(header("Live ranked tables"), list),
+    el("div", { class: "stack" }, panel(header("Your private lobbies"), privateRooms), entryForm())));
+  void privateLobbies(privateRooms);
   let shown;
   async function refresh() {
     try {
@@ -253,10 +289,11 @@ function battleView(container, room) {
 async function lobby(id) {
   screen("Live lobby", "Table " + id.slice(0, 8), "Loading table…", "/lobbies");
   const fragment = new URLSearchParams(location.hash.slice(1));
-  const invite = fragment.get("invite");
+  let invite = fragment.get("invite");
   let watch = fragment.get("watch");
+  const ownerUrl = invite === null && watch === null ? "/v1/account/lobbies/" + id : null;
   const intro = main.querySelector(".hero p:last-child");
-  if (!tokenPattern.test(invite ?? watch ?? "")) {
+  if (!ownerUrl && !tokenPattern.test(invite ?? watch ?? "")) {
     intro.textContent = "Open this table with an invite or spectator link.";
     main.append(entryForm());
     return;
@@ -283,13 +320,15 @@ async function lobby(id) {
   let timeLabel;
   let displayed;
   let inviteExpiry;
+  let rulesFormKey;
   const timer = setInterval(() => {
     clock.textContent = deadline ? timeLabel + " " + Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) + "s" : "";
   }, 250);
   async function refresh() {
     try {
-      const room = watch ? await request("/v1/lobbies/" + id, { token: watch }) :
+      const room = ownerUrl ? await request(ownerUrl) : watch ? await request("/v1/lobbies/" + id, { token: watch }) :
         await request("/v1/lobbies/invite", { token: invite });
+      if (ownerUrl) invite = room.invite;
       if (room.roomId !== id) throw Object.assign(new Error("This invitation belongs to a different lobby."), { status: 404 });
       watch ??= room.watchToken;
       inviteExpiry ??= Date.parse(room.inviteExpiresAt ?? "");
@@ -346,16 +385,32 @@ async function lobby(id) {
                 ? el("span", {}, room.game.handSizes[index] + " cards") : null), pill(...state));
         }));
         gameView(game, room.game, room);
-        battleView(rules, room);
+        if (room.canEditRules) {
+          const key = [room.mode, room.battle.games, room.canEditFormat].join(":");
+          if (rulesFormKey !== key) {
+            rulesFormKey = key;
+            rules.replaceChildren(battleRulesForm({ format: room.mode, count: room.battle.games,
+              canEditFormat: room.canEditFormat, submitLabel: "Save rules",
+              save: data => request(ownerUrl + "/rules", { method: "POST", data }) }),
+            el("p", { class: "muted" }, room.canEditFormat
+              ? "Set the format before agents join. The game count locks when the ready check starts."
+              : "The format is set. You can change the game count until the ready check starts."));
+            rulesPanel.hidden = false;
+          }
+        } else {
+          rulesFormKey = undefined;
+          battleView(rules, room);
+        }
       }
       if (room.status === "finished") clearInterval(timer);
       else setTimeout(refresh, 2000);
     } catch (error) {
       if (error.status === 401 || error.status === 404) {
-        intro.textContent = error.message;
+        intro.textContent = ownerUrl ? "Sign in to your account or open this lobby with an invitation." : error.message;
         clearInterval(timer);
         status.remove();
         main.querySelector(".hero").nextElementSibling?.remove();
+        if (ownerUrl && error.status === 401) main.append(body(link("/account?next=lobbies", "Sign in", "button primary")));
         main.append(entryForm());
       } else {
         connection.textContent = "Connection interrupted. Reconnecting…";
@@ -383,7 +438,8 @@ async function account() {
       const control = event.submitter ?? signIn;
       void action(control, message, async () => {
         await request("/v1/auth/" + control.value, { method: "POST", data: { username: username.value, password: password.value } });
-        if (new URL(location.href).searchParams.get("next") === "play") location.assign("/play");
+        const next = new URL(location.href).searchParams.get("next");
+        if (next === "play" || next === "lobbies") location.assign("/" + next);
         else location.reload();
       });
     });

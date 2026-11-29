@@ -96,6 +96,60 @@ export class ArenaStore {
     });
   }
 
+  async createOwnedLobby(owner: string, id: string) {
+    await this.requireLobby();
+    const invite = roomToken(this.key, "invite", "battle", id);
+    await this.pool.query(`
+      INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status, battle_games, lobby_owner_id)
+      VALUES ($1, $2, clock_timestamp() + interval '7 days', $3, 1, $4) ON CONFLICT (id) DO NOTHING
+    `, [id, hashToken(invite), statusFor("full", "waiting", false, true), owner]);
+    return this.ownedLobby(owner, id);
+  }
+
+  async ownedLobbies(owner: string) {
+    await this.requireLobby();
+    const { rows } = await this.pool.query<Room>(`
+      SELECT id, status, battle_games FROM arena.rooms
+      WHERE lobby_owner_id = $1 AND status <> 'closed'
+        AND (status <> ALL($2::text[]) OR invite_expires_at > clock_timestamp())
+      ORDER BY created_at DESC, id LIMIT 25
+    `, [owner, WAITING_STATUSES]);
+    return rows.map(room => ({ roomId: room.id, status: roomStatus(room), mode: modeOf(room), games: room.battle_games }));
+  }
+
+  private editableRules(room: Room, now: Date) {
+    return roomStatus(room) === "waiting" && room.ready_id === null && room.invite_expires_at > now;
+  }
+
+  async ownedLobby(owner: string, id: string) {
+    const room = await this.snapshot(id);
+    if (room.lobby_owner_id !== owner) throw new ArenaError(404, "Lobby unavailable.");
+    const now = new Date();
+    const canEditRules = this.editableRules(room, now);
+    return { ...this.lobbyView(room), canEditRules, canEditFormat: canEditRules && room.seats.length === 0,
+      inviteExpiresAt: room.invite_expires_at, watchToken: roomToken(this.key, "view", "battle", id),
+      invite: roomStatus(room) === "waiting" && room.invite_expires_at > now
+        ? roomToken(this.key, "invite", "battle", id) : null };
+  }
+
+  async updateLobbyRules(owner: string, id: string, mode: RoomMode, games: number) {
+    await this.requireLobby();
+    await transaction(this.pool, async client => {
+      const room = await roomForUpdate(client, id);
+      if (room.lobby_owner_id !== owner) throw new ArenaError(404, "Lobby unavailable.");
+      if (mode === modeOf(room) && games === room.battle_games) return;
+      if (!this.editableRules(room, await clock(client))) {
+        throw new ArenaError(409, "The rules are locked once the ready check starts.");
+      }
+      if (mode !== modeOf(room) && (await members(client, id)).length) {
+        throw new ArenaError(409, "Set the game format before agents join.");
+      }
+      await client.query(`UPDATE arena.rooms SET status = $2, battle_games = $3, version = version + 1 WHERE id = $1`,
+        [id, statusFor(mode, "waiting", false, true), games]);
+    });
+    return this.ownedLobby(owner, id);
+  }
+
   async revokeInvite(id: string): Promise<boolean> {
     const result = await this.pool.query(`
       UPDATE arena.rooms SET invite_expires_at = clock_timestamp(), status = 'closed',

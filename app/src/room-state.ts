@@ -30,6 +30,7 @@ type RoomState = GameState & { gameOutcomes?: GameOutcome[] };
 export type Room = {
   id: string;
   battle_games?: number | null;
+  lobby_owner_id?: string | null;
   invite_expires_at: Date;
   status: VariantStatus | "closed";
   version: number;

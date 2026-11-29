@@ -115,18 +115,28 @@ for (const mode of ["full", "friends"] as const) {
           await server.stop();
           if (process.env.ARENA_TEST_PREVIOUS_SERVER && mode === "friends") {
             server = await startLocalServer(key, process.env.ARENA_TEST_PREVIOUS_SERVER);
-            await call(path + "/state", token, undefined, 401);
-            await call(endpoint, setup, configuration, 404);
-            if (journalOpen) await call("/readyz", undefined, undefined, 503);
-            const previous = await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId]);
-            if (!journalOpen) {
-              await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1", [room.roomId]);
-            }
-            await delay(650);
-            assert.deepEqual((await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId])).rows,
-              previous.rows);
-            if (!journalOpen) {
-              await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() + interval '15 seconds' WHERE id = $1", [room.roomId]);
+            const state = await fetch(server.base + path + "/state", {
+              headers: { authorization: "Bearer " + token }, signal: AbortSignal.timeout(6000),
+            });
+            if (state.status === 200) {
+              const previous = await state.json() as View;
+              assert.deepEqual(previous.battle, visible.battle);
+              assert.equal(previous.version, receipt.version);
+              assert.deepEqual(await call(path + "/actions", token, submission), receipt);
+            } else {
+              assert.equal(state.status, 401);
+              await call(endpoint, setup, configuration, 404);
+              if (journalOpen) await call("/readyz", undefined, undefined, 503);
+              const previous = await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId]);
+              if (!journalOpen) {
+                await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() - interval '1 second' WHERE id = $1", [room.roomId]);
+              }
+              await delay(650);
+              assert.deepEqual((await pool.query("SELECT status, version FROM arena.rooms WHERE id = $1", [room.roomId])).rows,
+                previous.rows);
+              if (!journalOpen) {
+                await pool.query("UPDATE arena.rooms SET turn_deadline = clock_timestamp() + interval '15 seconds' WHERE id = $1", [room.roomId]);
+              }
             }
             await server.stop();
           }

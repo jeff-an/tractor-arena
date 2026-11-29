@@ -9,7 +9,9 @@ import { body, IDENTIFIER, json, UUID, validateString } from "./http.js";
 import { readPassword, USERNAME } from "./passwords.js";
 import { practiceMove, TABLE_LIMIT_MICROS } from "./practice.js";
 import type { Practice } from "./practice.js";
-import { ArenaError } from "./room-state.js";
+import { ArenaError, MAX_BATTLE_GAMES, ROOM_MODES } from "./room-state.js";
+
+import type { ArenaStore } from "./store.js";
 
 const loginCookie = "__Host-arena_login";
 const sessionCookie = "__Host-arena_session";
@@ -31,7 +33,7 @@ function redirect(res: ServerResponse, location: string, cookies: string[]): voi
 export class OwnerRoutes {
   constructor(private readonly accounts: Accounts, private readonly key: Buffer,
     private readonly origin: string, private readonly provider?: LoginProvider, private readonly practice?: Practice,
-    private readonly credits?: Credits) {}
+    private readonly credits?: Credits, private readonly lobbies?: ArenaStore) {}
 
   private sign(value: string): Buffer {
     return createHmac("sha256", this.key).update("arena-google-login:v1:").update(this.origin).update(":").update(value).digest();
@@ -98,6 +100,7 @@ export class OwnerRoutes {
     }
     const owner = await this.accounts.owner(token);
     if (req.method === "GET" && path === "/v1/account") json(res, 200, owner);
+    else if (this.lobbies && await this.handleLobbies(req, res, path, owner.id)) return true;
     else if (path === "/v1/account/credits" && this.credits && this.practice && req.method === "GET") {
       json(res, 200, { balanceMicros: await this.credits.balance(owner.id), topUpCents: TOP_UP_CENTS,
         checkoutAvailable: this.credits.enabled && this.practice.hostedAvailable,
@@ -127,6 +130,35 @@ export class OwnerRoutes {
       if (!agent || !UUID.test(agent) || (req.method !== "POST" && req.method !== "DELETE")) return false;
       json(res, 200, await this.accounts.updateAgentToken(owner.id, agent, req.method === "POST"));
     }
+    return true;
+  }
+
+  private async handleLobbies(req: IncomingMessage, res: ServerResponse, path: string, owner: string) {
+    const store = this.lobbies!;
+    if (path === "/v1/account/lobbies" && req.method === "GET") {
+      json(res, 200, { rooms: await store.ownedLobbies(owner) });
+      return true;
+    }
+    if (path === "/v1/account/lobbies" && req.method === "POST") {
+      const input = await body(req);
+      const id = validateString(input.requestId, UUID, "requestId").toLowerCase();
+      json(res, 201, await store.createOwnedLobby(owner, id));
+      return true;
+    }
+    const match = /^\/v1\/account\/lobbies\/([^/]+)(\/rules)?$/.exec(path);
+    if (!match || !UUID.test(match[1])) return false;
+    const id = match[1].toLowerCase();
+    if (!match[2] && req.method === "GET") json(res, 200, await store.ownedLobby(owner, id));
+    else if (match[2] && req.method === "POST") {
+      const input = await body(req);
+      const mode = ROOM_MODES.find(mode => mode === input.mode);
+      const games = input.games;
+      if (!mode) throw new ArenaError(400, "Choose a game format.");
+      if (typeof games !== "number" || !Number.isInteger(games) || games < 1 || games > MAX_BATTLE_GAMES) {
+        throw new ArenaError(400, "Choose between one and five games.");
+      }
+      json(res, 200, await store.updateLobbyRules(owner, id, mode, games));
+    } else return false;
     return true;
   }
 
