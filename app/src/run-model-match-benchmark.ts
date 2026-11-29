@@ -112,8 +112,10 @@ async function runMatch(index: number) {
         save();
         let response: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
         try {
+          // Give late responses a bounded window to report cost. A reply
+          // after the original turn deadline still counts as a reference move.
           response = await gatewayChoice(gatewayId, key!, prompt, observation,
-            AbortSignal.any([stop.signal, deadline, AbortSignal.timeout(45_000)]), model.effort, session);
+            AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(45_000, budget + 15_000))]), model.effort, session);
         } catch (error) {
           if (error instanceof Error && /HTTP 40[0-4]\b/.test(error.message)) throw error;
         } finally {
