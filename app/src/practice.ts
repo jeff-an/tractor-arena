@@ -8,6 +8,7 @@ import type { Game } from "./game.js";
 import { BENCHMARK_RULES, EXPANDED_BENCHMARK_MODELS, gatewayChoice } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
 import { UUID, validateString } from "./http.js";
+import { practiceBotMove } from "./practice-bot.js";
 import { ArenaError, hashToken } from "./room-state.js";
 
 export const PRACTICE_TOKEN = /^practice_[A-Za-z0-9_-]{43}$/;
@@ -236,9 +237,11 @@ export class Practice {
         return true;
       }
       const reference = houseMove(row.state);
-      const options = row.model ? modelOptions(seatView(row.state, row.state.actor), { type: "play", cards: reference }) : [];
+      const view = seatView(row.state, row.state.actor);
+      const options = row.model ? modelOptions(view, { type: "play", cards: reference }) : [];
       if (!row.model || options.length === 1) {
-        await saveMove(client, row, playCards(row.state, row.state.actor, reference).game);
+        const cards = row.model ? reference : practiceBotMove(view, reference);
+        await saveMove(client, row, playCards(row.state, row.state.actor, cards).game);
         return true;
       }
       await lockCreditOwner(client, row.owner_id);

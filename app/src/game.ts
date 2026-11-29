@@ -124,7 +124,7 @@ export function effectiveSuit(card: Card, trump: Trump): EffectiveSuit {
   return suitOf(card);
 }
 
-function strength(card: Card, trump: Trump): number {
+export function strength(card: Card, trump: Trump): number {
   if (isJoker(card)) return face(card) === 52 ? 14 : 15;
   const rank = rankIndex(card);
   if (trump.level === "Joker") return rank;
