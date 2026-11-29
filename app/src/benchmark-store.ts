@@ -135,7 +135,7 @@ export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkReco
     const previous = await latest(client, mode);
     let board: ModelBoard;
     if ("matches" in record && pilotMode(record.protocol)) {
-      board = scorePilot(record, previous);
+      board = scorePilot(record, previous, undefined, true);
     } else {
       if (!("rounds" in record) || !Array.isArray(record.rounds) || !record.rounds.every(round => Array.isArray(round?.turnDurationsMs))) {
         throw new Error("New benchmark records require a duration for every turn.");

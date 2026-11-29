@@ -18,7 +18,8 @@ export const EXPANDED_BENCHMARK_VERSION = "tractor-model-quick-v2";
 export const VARIANT_BENCHMARK_VERSION = "tractor-model-quick-v3";
 export const BENCHMARK_REASONING_EFFORT = "low";
 export const GATEWAY_COMPLETION_LIMIT = 2_048;
-type ReasoningEffort = "low" | "high";
+export const TIMED_INFERENCE = "timed-v1";
+type ReasoningEffort = "minimal" | "low" | "high";
 type BenchmarkModel = { id: string; name: string; lab: string; gatewayId?: string; effort?: ReasoningEffort };
 
 export const VARIANT_BENCHMARK_MODELS: readonly BenchmarkModel[] = [
@@ -39,6 +40,12 @@ Two decks are used. The jokers, all cards of the current level, and the named tr
 A lead is one suit: a single, a pair of identical cards, or a tractor of consecutive pairs. Follow with the same number of cards. Use as much of the led suit as you hold and match tractors and pairs as closely as possible. A higher matching pattern in the led suit, or a matching pattern played entirely in trump, wins. The winner leads next.
 Fives are worth 5; tens and kings are worth 10. The attackers collect points in tricks they win. An attacking win on the final trick adds the buried points multiplied by the winning pattern (2 for a single, 4 for a pair, 6 for two pairs in a tractor). Attackers win the round at 80 or more points; otherwise defenders win.
 Card faces use C, D, H, S for clubs, diamonds, hearts, and spades. Seat numbers and option indexes start at zero. Return the index of one listed option.`;
+
+export const FRIENDS_BENCHMARK_RULES = BENCHMARK_RULES.replace(/^.*\n/,
+  "Play five-player Tractor (Sheng Ji), Finding Friends. Seats play clockwise. " +
+  "The dealer buries eight cards, calls the first or second played copy of a non-trump card, and leads first. " +
+  "Whoever plays the called copy joins the dealer after that trick. Their earlier points stop counting for the attack. " +
+  "The dealer defends alone if the call finds nobody or finds the dealer.\n");
 
 const TURN_GUIDE = `Read the current position as the arena's authoritative account. The listed options are the only actions you may submit. The JSON reply should contain a single integer named option. The integer is the zero-based position in the current options array. The list is regenerated at each turn, so an option number from a previous turn has no meaning. Seats and option indexes are separate. Card faces in a hand can occur twice because the arena uses two decks. A card face such as 10H means ten of hearts, JS is jack of spades, and AD is ace of diamonds.
 
@@ -64,6 +71,34 @@ When deadlines are provided, use the current one. A new draw decision has 15 sec
 
 export const cachedRules = (rules: string) => rules + "\n\n" + TURN_GUIDE;
 
+const fastModels = new Map([
+  ["anthropic/claude-fable-5.2-fast", "anthropic/claude-fable-5.2"],
+  ["openai/gpt-6-luna-fast", "openai/gpt-6-luna"],
+]);
+
+export function timedGatewayModel(model: string, effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT) {
+  if (model === "anthropic/claude-fable-5.2" || (model === "openai/gpt-6-luna" && effort === "high")) {
+    return model + "-fast";
+  }
+  return model;
+}
+
+export function gatewayCompletionLimit(model: string, timed: boolean) {
+  if (!timed || model === "openai/gpt-6-luna-fast") return GATEWAY_COMPLETION_LIMIT;
+  return model === "anthropic/claude-fable-5.2-fast" ? 1_024 : 1_536;
+}
+
+export function gatewaySystemPrompt(rules: string, timed: boolean) {
+  return timed ? rules + "\nEach option is legal. On a live turn, choose immediately from the provided options. " +
+    "Return only a JSON object with the zero-based option index. No explanation. " +
+    "During the draw, pass or declare a single level card. A matching pair can overcall a single or reinforce it. " +
+    "Public draw rows list seat, number of drawn cards, elapsed milliseconds, action, shown cards, and timeout. " +
+    "A lead may throw multiple components of one effective suit. A failed throw exposes returned cards, incurs a penalty, " +
+    "and can require a referee choice. A rule option selects that choice. Follow with exposed cards when required. " +
+    "At Jack, an attacking win with a qualifying trump-suit Jack on the final trick resets the defense to Two."
+    : cachedRules(rules);
+}
+
 type Position = { [field: string]: unknown;
   drawDecisions?: DrawDecision[]; draw?: { decisions?: DrawDecision[] } };
 type Observation = Position & { options: unknown[]; position?: Position };
@@ -83,11 +118,12 @@ export function serializeObservation(input: Observation): string {
 
 export async function gatewayChoice(
   model: string, key: string, rules: string, position: Observation, signal: AbortSignal,
-  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string,
+  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string, timed = false,
 ): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number;
   inputTokens?: number; cachedInputTokens?: number }> {
-  const system = cachedRules(rules);
+  const system = gatewaySystemPrompt(rules, timed);
   const gemini = model.startsWith("google/gemini-4-");
+  const requestedEffort = timed && model === "google/gemini-4-carbon" && effort === "low" ? "minimal" : effort;
   const affinity = createHash("sha256")
     .update(model + "\0" + system + (gemini && session ? "\0" + session : "")).digest("hex").slice(0, 32);
   const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
@@ -97,7 +133,8 @@ export async function gatewayChoice(
       model,
       messages: [{ role: "system", content: system }, { role: "user", content: serializeObservation(position) }],
       providerOptions: { gateway: { caching: "auto", ...(gemini ? { order: ["vertex", "google"] } : {}) } },
-      reasoning_effort: effort, max_completion_tokens: GATEWAY_COMPLETION_LIMIT,
+      ...(timed ? { reasoning: { effort: requestedEffort } } : { reasoning_effort: effort }),
+      max_completion_tokens: gatewayCompletionLimit(model, timed),
       response_format: { type: "json_schema", json_schema: { name: "tractor_action", strict: true,
         schema: { type: "object", properties: { option: { type: "integer" } },
           required: ["option"], additionalProperties: false } } },
@@ -111,7 +148,9 @@ export async function gatewayChoice(
     prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
     choices?: { message?: { content?: string }; finish_reason?: string }[] };
   const choice = result.choices?.[0];
-  if (result.model !== model) throw new Error("Gateway reported a different model.");
+  if (!result.model || (result.model !== model && result.model !== fastModels.get(model))) {
+    throw new Error("Gateway reported a different model.");
+  }
   const measuredCost = result.usage?.cost;
   const cost = typeof measuredCost === "number" && Number.isFinite(measuredCost) && measuredCost >= 0 ? measuredCost : null;
   let index = -1;

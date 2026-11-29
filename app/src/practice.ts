@@ -5,7 +5,7 @@ import { balanceMicros, lockCreditOwner } from "./credits.js";
 import { transaction } from "./db.js";
 import { cardFace, deal, houseMove, playCards, seatView } from "./game.js";
 import type { Game } from "./game.js";
-import { BENCHMARK_RULES, EXPANDED_BENCHMARK_MODELS, gatewayChoice } from "./gateway-model.js";
+import { BENCHMARK_RULES, EXPANDED_BENCHMARK_MODELS, gatewayChoice, timedGatewayModel } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
 import { UUID, validateString } from "./http.js";
 import { practiceBotMove } from "./practice-bot.js";
@@ -266,8 +266,8 @@ export class Practice {
         position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-4),
         options: options.map(option => "cards" in option ? { type: option.type, cards: option.cards.map(cardFace) } : option),
       };
-      response = await this.choose(row.model!, this.gatewayKey!, BENCHMARK_RULES, observation,
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, row.id);
+      response = await this.choose(timedGatewayModel(row.model!), this.gatewayKey!, BENCHMARK_RULES, observation,
+        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, row.id, true);
     } catch {
       // Keep the table paused for an explicit retry if the provider did not return a usable move.
     }

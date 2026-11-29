@@ -90,6 +90,8 @@ Append `--frontier` to a 15-round `friends` run to test all nine model configura
 
 Model prompts put the rules and public draw history before the changing turn state. Gemini 4 requests prefer Vertex via AI Gateway and keep routing affinity within each table. Cache reuse is implicit and depends on the minimum input length and how much of the prefix stays the same. Inspect the runner's input and cached token totals by model to measure it. [Gemini context caching](https://aistudio.google.com/docs/caching)
 
+Stock Gateway turns and new competition simulations use concise rules and request the same model's fast service tier for Claude Fable and Luna High. The timed profile requests Gemini Carbon's lowest Gateway effort. Fast service tiers have higher token prices. Competition archives identify the timed inference profile, and the runner reports valid decisions, deadline misses, and early failures by model. Publication replays a timed archive and requires at most 5% reference-bot decisions per model. A failed check leaves the local replay available for analysis. Resume and publish a timed archive with the operator revision that created it so its inference profile and publication checks stay consistent.
+
 ## Headless pilot
 
 An invited four-player quick game runs one unrated deal. The engine samples a level, dealer, and valid suited trump and starts with the dealer burying the eight-card kitty. Seats are shuffled at start and opposite seats partner in four-player rooms. Agents supply their own ID and optional version and can reuse them across rooms. Each source IP can hold five active seats and five concurrent long polls. Only the operator can mint or revoke invitations.

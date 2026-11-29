@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { cardFace, cardPoints, effectiveSuit, faceRank, InvalidMove, playTrick, SEATS, tractorLeads } from "./game.js";
 import { drawBids } from "./draw.js";
 import type { Play, TableSeat, Trump } from "./game.js";
-import { FRIENDS_SEATS } from "./finding-friends.js";
+import { FRIENDS_SEATS, isFriendsView } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
-import { cachedRules, gatewayChoice, serializeObservation } from "./gateway-model.js";
+import { BENCHMARK_RULES, cachedRules, FRIENDS_BENCHMARK_RULES, gatewayChoice, serializeObservation,
+  timedGatewayModel } from "./gateway-model.js";
 import type { gameSeatView } from "./room-state.js";
 
 type View = ReturnType<typeof gameSeatView>;
@@ -182,16 +183,13 @@ export class ModelAgent {
         const { hand, ...visible } = view;
         const { tricks, ...current } = "tricks" in visible ? visible : { ...visible, tricks: [] };
         const { completedDeals: _, ...position } = "completedDeals" in current ? current : { ...current, completedDeals: [] };
-        const rules = "Play Sheng Ji (Tractor). Select a zero-indexed option from the legal actions. " +
-          "A pair uses identical cards and a tractor uses consecutive pairs. Fives, tens and kings score 5, 10 and 10. " +
-          "Attackers collect trick points and win at 80 or more. Opposite seats partner in four-player play. " +
-          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards.";
         const input = { position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);
+        const rules = isFriendsView(view) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
         if (this.model.includes("/")) {
-          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(this.model, this.key, rules, input, signal,
-            undefined, this.session);
+          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(
+            timedGatewayModel(this.model), this.key, rules, input, signal, undefined, this.session, true);
           this.cachedInputTokens += cachedInputTokens ?? 0;
           this.inputTokens += inputTokens ?? 0;
           if (options[index]) return this.selected(options, index);

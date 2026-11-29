@@ -5,7 +5,7 @@ import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch, newQu
 import type { FullMatch } from "./full-match.js";
 import type { DrawTiming } from "./draw.js";
 import { cardFace, randomSource, SEATS, shuffled } from "./game.js";
-import { VARIANT_BENCHMARK_MODELS, VARIANT_BENCHMARK_VERSION } from "./gateway-model.js";
+import { TIMED_INFERENCE, VARIANT_BENCHMARK_MODELS, VARIANT_BENCHMARK_VERSION } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
 import { rankEntries, schedule, validCampaign } from "./model-benchmark.js";
 import type { BenchmarkOutcome, ModelBoard } from "./model-benchmark.js";
@@ -29,7 +29,8 @@ export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOC
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[]; turnDurationsMs?: number[] };
-export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[]; competition?: true };
+export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[]; competition?: true;
+  inference?: typeof TIMED_INFERENCE };
 const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carbon",
   "google/gemini-4-hydrogen", "openai/gpt-6.2-astra"];
 const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
@@ -37,6 +38,7 @@ const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
 const crossoverModels = ["anthropic/claude-fable-5.2", "openai/gpt-6-luna"];
 const comparisonModels = ["anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "google/gemini-4-hydrogen"];
 export const MAX_PILOT_ACTIONS = 25_000;
+const MAX_RANKED_FALLBACK_RATE = 0.05;
 
 export function pilotMode(protocol: string): PilotMode | undefined {
   if (FRIENDS_PROTOCOLS.includes(protocol)) return "friends";
@@ -134,7 +136,7 @@ export function replayPilotAction(match: Match, action: FriendsAction, elapsedMs
 }
 
 export function scorePilot(record: PilotRecord, previous?: ModelBoard,
-  onOutcome?: (outcome: BenchmarkOutcome) => void): ModelBoard {
+  onOutcome?: (outcome: BenchmarkOutcome) => void, publishing = false): ModelBoard {
   const mode = pilotMode(record.protocol);
   if (!mode || !Array.isArray(record.matches)) throw new Error("Expected an archived format pilot.");
   if (mode === "quick" && !record.competition) throw new Error("This protocol requires competition play.");
@@ -147,6 +149,7 @@ export function scorePilot(record: PilotRecord, previous?: ModelBoard,
     ratings: Object.fromEntries(modelIds.map(id => [id, START_RATING / 100])) }];
   const performance = Object.fromEntries(Object.entries(previous?.performance ?? {}).map(([id, samples]) => [id, [...samples]]));
   const pilot = { decisions: 0, fallbackTurns: 0, ...previous?.pilot };
+  const timing = new Map<string, { decisions: number; fallbacks: number }>();
   const prior = previous?.rounds ?? 0;
   for (const [index, { picks, measurements, turnDurationsMs }] of record.matches.entries()) {
     const { seed, models } = schedule[index];
@@ -166,6 +169,13 @@ export function scorePilot(record: PilotRecord, previous?: ModelBoard,
       if (options.length > 1) pilot.decisions++;
       if (pick === -1) pilot.fallbackTurns++;
       else if (options.length > 1) turns[match.active.actor]++;
+      if (publishing && record.inference === TIMED_INFERENCE && options.length > 1) {
+        const id = models[match.active.actor];
+        const counts = timing.get(id) ?? { decisions: 0, fallbacks: 0 };
+        counts.decisions++;
+        if (pick === -1) counts.fallbacks++;
+        timing.set(id, counts);
+      }
       match = replayPilotAction(match, action, turnDurationsMs?.[turn], pick === -1);
     }
     if (!match.result) throw new Error("The pilot match is incomplete.");
@@ -182,6 +192,11 @@ export function scorePilot(record: PilotRecord, previous?: ModelBoard,
       if (sample.turns) (performance[models[seat]] ??= []).push(sample);
     }
     history.push({ round: prior + index + 1, ratings: Object.fromEntries([...ratings].map(([id, value]) => [id, value / 100])) });
+  }
+  const tooSlow = [...timing].filter(([, { decisions, fallbacks }]) => fallbacks / decisions > MAX_RANKED_FALLBACK_RATE);
+  if (tooSlow.length) {
+    const failed = tooSlow.map(([id, { decisions, fallbacks }]) => id + " (" + fallbacks + "/" + decisions + ")");
+    throw new Error("Timed records may only enter the standings when every model's fallback rate is at most 5%. " + failed.join(", "));
   }
   const entries = rankEntries(VARIANT_BENCHMARK_MODELS.filter(model => ratings.has(model.id)).map(({ id, name, lab }) => ({
     modelId: id, name, lab, rating: ratings.get(id)! / 100, matches: played.get(id)!, wins: wins.get(id)!,

@@ -3,7 +3,7 @@ import test from "node:test";
 import { applyFriendsAction, chooseFriendsAction, friendsSeatView, newFriendsMatch } from "../src/finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch } from "../src/full-match.js";
 import { deal, houseMove, playCards, seatView } from "../src/game.js";
-import { gatewayChoice, serializeObservation } from "../src/gateway-model.js";
+import { gatewayChoice, serializeObservation, timedGatewayModel } from "../src/gateway-model.js";
 import { ModelAgent, modelOptions } from "../src/model-agent.js";
 
 test("model shortlists contain legal moves throughout four- and five-seat deals", () => {
@@ -109,4 +109,29 @@ test("Gemini prefers Vertex and keeps affinity within a table while other models
   assert.notEqual(requests[0].affinity, requests[2].affinity);
   assert.equal(requests[3].payload.providerOptions.gateway.order, undefined);
   assert.equal(requests[3].affinity, requests[4].affinity);
+});
+
+test("timed turns use the requested model family and keep Luna High's effort", async (t) => {
+  let served = "openai/gpt-6-luna";
+  const mock = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.ok(body.messages[0].content.includes("choose immediately"));
+    assert.equal(body.reasoning_effort, undefined);
+    return Response.json({ model: served, choices: [{ finish_reason: "stop", message: { content: '{"option":0}' } }] });
+  });
+  const signal = new AbortController().signal;
+  const request = (model: string, effort: "low" | "high") =>
+    gatewayChoice(timedGatewayModel(model, effort), "fixture-key", "Play Tractor.", { options: ["play"] },
+      signal, effort, "table", true);
+  assert.equal((await request("openai/gpt-6-luna", "high")).index, 0);
+  const sent = (index: number) => JSON.parse(String(mock.mock.calls[index].arguments[1]?.body));
+  assert.equal(sent(0).model, "openai/gpt-6-luna-fast");
+  assert.equal(sent(0).reasoning.effort, "high");
+  served = "anthropic/claude-fable-5.2";
+  assert.equal((await request(served, "low")).index, 0);
+  assert.equal(sent(1).model, "anthropic/claude-fable-5.2-fast");
+  served = "google/gemini-4-carbon";
+  assert.equal((await request(served, "low")).index, 0);
+  assert.equal(sent(2).reasoning.effort, "minimal");
+  await assert.rejects(request("openai/gpt-6-luna", "high"), /different model/);
 });

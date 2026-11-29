@@ -3,6 +3,7 @@ import test from "node:test";
 import { applyMatchAction, chooseMatchAction, matchSeatView, newQuickDraw } from "../src/full-match.js";
 import { deal, newCompetition, playCards, publicView, ruleTrick, scoreTricks, SEATS } from "../src/game.js";
 import type { Game } from "../src/game.js";
+import { TIMED_INFERENCE } from "../src/gateway-model.js";
 import { PILOT_PROTOCOLS, pilotSchedule, pilotTurn, replayPilotAction, scorePilot, startPilot } from "../src/model-match-benchmark.js";
 import type { PilotRecord } from "../src/model-match-benchmark.js";
 import { replayEvents } from "../src/replay.js";
@@ -115,4 +116,32 @@ test("a complete new competition campaign scores on the existing four-player sta
   assert.deepEqual(appended.history.slice(0, first.history.length), first.history);
   record.matches[0].turnDurationsMs![0] = 15_001;
   assert.throws(() => scorePilot(record), /turn duration/);
+});
+
+test("a timed campaign with frequent reference moves stays replayable and fails publication", () => {
+  const seed = "7a".repeat(32);
+  const schedule = pilotSchedule("quick", seed, 12);
+  const slowModel = schedule[0].models[0];
+  const record: PilotRecord = { protocol: PILOT_PROTOCOLS.quick, seed, competition: true, inference: TIMED_INFERENCE,
+    matches: schedule.map(round => {
+      let match = startPilot("quick", round.seed, true);
+      const picks: number[] = [];
+      const turnDurationsMs: number[] = [];
+      const measurements = round.models.map(() => ({ cost: 0, ms: 0, turns: 0 }));
+      while (!match.result) {
+        const { options, reference } = pilotTurn(match, picks.length);
+        const actor = match.active.actor;
+        const fallback = options.length > 1 && round.models[actor] === slowModel;
+        picks.push(fallback ? -1 : options.indexOf(reference));
+        turnDurationsMs.push(1);
+        if (options.length > 1 && !fallback) measurements[actor].turns++;
+        match = replayPilotAction(match, reference, 1, fallback);
+      }
+      return { picks, measurements, turnDurationsMs };
+    }),
+  };
+  assert.ok(scorePilot(record).pilot!.fallbackTurns > 0);
+  assert.throws(() => scorePilot(record, undefined, undefined, true), /at most 5%/);
+  const { inference: _, ...legacy } = record;
+  assert.equal(scorePilot(legacy, undefined, undefined, true).rounds, 12);
 });

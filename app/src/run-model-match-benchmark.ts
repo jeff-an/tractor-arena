@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { BENCHMARK_RULES, cachedRules, GATEWAY_COMPLETION_LIMIT, gatewayChoice,
-  serializeObservation, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { BENCHMARK_RULES, FRIENDS_BENCHMARK_RULES, gatewayChoice, gatewayCompletionLimit, gatewaySystemPrompt,
+  serializeObservation, timedGatewayModel, TIMED_INFERENCE, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
   pilotSchedule, pilotTurn, replayPilotAction, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
@@ -21,8 +21,9 @@ const mode = format as PilotMode;
 const protocol = friendsProtocol ?? PILOT_PROTOCOLS[mode];
 const checkpoint = output + ".partial";
 type Usage = Record<string, { requests: number; input: number; cached: number }>;
+type Latency = Record<string, { decisions: number; onTime: number; deadline: number; invalid: number; maxMs: number }>;
 const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
-  record: PilotRecord; cost: number; unmetered: number; pending: number; usage?: Usage;
+  record: PilotRecord; cost: number; unmetered: number; pending: number; usage?: Usage; latency?: Latency;
 } : null;
 const seed = saved?.record.seed ?? randomBytes(32).toString("hex");
 const schedule = pilotSchedule(mode, seed, Number(countText), protocol);
@@ -39,20 +40,20 @@ if (!key || !Number.isFinite(limit) || limit <= 0) throw new Error("Set the gate
 
 const competition = saved ? Boolean(saved.record.competition) : mode === "quick" || process.env.ARENA_COMPETITION_PLAY !== "0";
 const record: PilotRecord = saved?.record ?? { protocol, seed, ...(competition ? { competition: true } : {}),
+  inference: TIMED_INFERENCE,
   matches: schedule.map(({ models }) => ({ picks: [], measurements: models.map(() => ({ cost: 0, ms: 0, turns: 0 })),
     ...(competition ? { turnDurationsMs: [] } : {}) })) };
+const timed = record.inference === TIMED_INFERENCE;
 let cost = saved?.cost ?? 0;
 let unmetered = (saved?.unmetered ?? 0) + (saved?.pending ?? 0);
 let pending = 0;
 const usage: Usage = saved?.usage ?? {};
+const latency: Latency = saved?.latency ?? {};
 let completed = 0;
 const stop = new AbortController();
 const rules = mode === "quick" ? BENCHMARK_RULES : mode === "full"
   ? BENCHMARK_RULES.replace("Play a four-player Tractor (Sheng Ji) round.", "Play a four-player Tractor (Sheng Ji) full match.")
-  : BENCHMARK_RULES.replace(/^.*\n/, "Play five-player Tractor (Sheng Ji), Finding Friends. Seats play clockwise. " +
-    "The dealer buries eight cards, calls the first or second played copy of a non-trump card, and leads first. " +
-    "Whoever plays the called copy joins the dealer after that trick. Their earlier points stop counting for the attack. " +
-    "The dealer defends alone if the call finds nobody or finds the dealer.\n");
+  : FRIENDS_BENCHMARK_RULES;
 const prompt = rules + (mode === "friends" || mode === "quick" ? "" :
   "\nPlayers may declare one or two identical cards of the current level or pass. Two cards overcall a single. " +
   "The winning side advances levels. At Joker only jokers are trump, and a successful defense ends the match. " +
@@ -76,7 +77,7 @@ try {
 }
 
 function save() {
-  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending, usage }), { mode: 0o600 });
+  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending, usage, latency }), { mode: 0o600 });
   renameSync(checkpoint + ".next", checkpoint);
 }
 
@@ -100,10 +101,11 @@ async function runMatch(index: number) {
     let pick = 0;
     if (options.length > 1) {
       pick = -1;
-      const gatewayId = model.gatewayId ?? model.id;
+      const baseModel = model.gatewayId ?? model.id;
+      const gatewayId = timed ? timedGatewayModel(baseModel, model.effort) : baseModel;
       const price = prices.get(gatewayId) ?? { input: 32 / 1_000_000, output: 160 / 1_000_000 };
-      const inputBytes = Buffer.byteLength(cachedRules(prompt) + serializeObservation(observation));
-      const reserve = ((inputBytes + 4_096) * price.input + GATEWAY_COMPLETION_LIMIT * price.output) * 1.25;
+      const inputBytes = Buffer.byteLength(gatewaySystemPrompt(prompt, timed) + serializeObservation(observation));
+      const reserve = ((inputBytes + 4_096) * price.input + gatewayCompletionLimit(gatewayId, timed) * price.output) * 1.25;
       const deadline = AbortSignal.timeout(budget);
       for (let attempt = 0; attempt < 2 && !deadline.aborted; attempt++) {
         stop.signal.throwIfAborted();
@@ -115,7 +117,7 @@ async function runMatch(index: number) {
           // Give late responses a bounded window to report cost. A reply
           // after the original turn deadline still counts as a reference move.
           response = await gatewayChoice(gatewayId, key!, prompt, observation,
-            AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(45_000, budget + 15_000))]), model.effort, session);
+            AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(45_000, budget + 15_000))]), model.effort, session, timed);
         } catch (error) {
           if (error instanceof Error && /HTTP 40[0-4]\b/.test(error.message)) throw error;
         } finally {
@@ -138,6 +140,14 @@ async function runMatch(index: number) {
     }
     picks.push(pick);
     const elapsed = Math.min(budget, Math.floor(performance.now() - start));
+    if (options.length > 1) {
+      const stats = latency[model.id] ??= { decisions: 0, onTime: 0, deadline: 0, invalid: 0, maxMs: 0 };
+      stats.decisions++;
+      stats.maxMs = Math.max(stats.maxMs, elapsed);
+      if (pick !== -1) stats.onTime++;
+      else if (elapsed === budget) stats.deadline++;
+      else stats.invalid++;
+    }
     turnDurationsMs?.push(elapsed);
     const roundsBefore = match.deals.length;
     match = replayPilotAction(match, pick === -1 ? reference : options[pick], competition ? elapsed : undefined, pick === -1);
@@ -156,7 +166,7 @@ try {
   }));
   const board = scorePilot(record);
   writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
-  console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered, usage }));
+  console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered, usage, latency }));
 } catch (error) {
   stop.abort();
   save();
