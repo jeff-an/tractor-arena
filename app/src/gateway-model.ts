@@ -17,6 +17,7 @@ export const BENCHMARK_VERSION = "tractor-model-quick-v1";
 export const EXPANDED_BENCHMARK_VERSION = "tractor-model-quick-v2";
 export const VARIANT_BENCHMARK_VERSION = "tractor-model-quick-v3";
 export const BENCHMARK_REASONING_EFFORT = "low";
+export const GATEWAY_COMPLETION_LIMIT = 2_048;
 type ReasoningEffort = "low" | "high";
 type BenchmarkModel = { id: string; name: string; lab: string; gatewayId?: string; effort?: ReasoningEffort };
 
@@ -63,37 +64,40 @@ When deadlines are provided, use the current one. A new draw decision has 15 sec
 
 export const cachedRules = (rules: string) => rules + "\n\n" + TURN_GUIDE;
 
-type Observation = { options: unknown[]; position?: { [field: string]: unknown;
-  drawDecisions?: DrawDecision[]; draw?: { decisions?: DrawDecision[] } } };
+type Position = { [field: string]: unknown;
+  drawDecisions?: DrawDecision[]; draw?: { decisions?: DrawDecision[] } };
+type Observation = Position & { options: unknown[]; position?: Position };
 
 export function serializeObservation(input: Observation): string {
   const { position, ...rest } = input;
-  if (!position) return JSON.stringify(input);
-  const { drawDecisions, draw, ...current } = position;
+  const { drawDecisions, draw, ...current } = position ?? rest;
   const { decisions, ...progress } = draw ?? {};
   const history = decisions ?? drawDecisions;
-  // Put the append-only public history ahead of the changing position and private hand.
-  const drawHistory = history && { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
+  if (!history) return JSON.stringify(input);
+  // Keep the append-only public history ahead of the changing position and private hand.
+  const drawHistory = { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
     rows: history.map(({ seat, drawn, elapsedMs, action, cards, timedOut }) => [seat, drawn, elapsedMs, action, cards ?? [], Boolean(timedOut)]) };
-  return JSON.stringify({ ...(drawHistory ? { drawHistory } : {}),
-    position: { ...current, ...(draw ? { draw: progress } : {}) }, ...rest });
+  const compact = { ...current, ...(draw ? { draw: progress } : {}) };
+  return JSON.stringify({ drawHistory, ...(position ? { position: compact, ...rest } : compact) });
 }
 
 export async function gatewayChoice(
   model: string, key: string, rules: string, position: Observation, signal: AbortSignal,
-  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT,
+  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string,
 ): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number;
   inputTokens?: number; cachedInputTokens?: number }> {
   const system = cachedRules(rules);
-  const affinity = createHash("sha256").update(model + "\0" + system).digest("hex").slice(0, 32);
+  const gemini = model.startsWith("google/gemini-4-");
+  const affinity = createHash("sha256")
+    .update(model + "\0" + system + (gemini && session ? "\0" + session : "")).digest("hex").slice(0, 32);
   const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
     method: "POST", redirect: "error", signal,
     headers: { authorization: "Bearer " + key, "content-type": "application/json", "x-session-affinity": "tractor-" + affinity },
     body: JSON.stringify({
       model,
       messages: [{ role: "system", content: system }, { role: "user", content: serializeObservation(position) }],
-      providerOptions: { gateway: { caching: "auto" } },
-      reasoning_effort: effort, max_completion_tokens: 2_048,
+      providerOptions: { gateway: { caching: "auto", ...(gemini ? { order: ["vertex", "google"] } : {}) } },
+      reasoning_effort: effort, max_completion_tokens: GATEWAY_COMPLETION_LIMIT,
       response_format: { type: "json_schema", json_schema: { name: "tractor_action", strict: true,
         schema: { type: "object", properties: { option: { type: "integer" } },
           required: ["option"], additionalProperties: false } } },

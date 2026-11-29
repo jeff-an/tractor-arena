@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { BENCHMARK_RULES, cachedRules, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
-import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
+import { BENCHMARK_RULES, cachedRules, GATEWAY_COMPLETION_LIMIT, gatewayChoice,
+  serializeObservation, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
   pilotSchedule, pilotTurn, replayPilotAction, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
 import { turnMs } from "./room-state.js";
@@ -9,17 +10,19 @@ import { turnMs } from "./room-state.js";
 const [format, output, countText, option] = process.argv.slice(2);
 const friendsProtocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL
   : option === "--crossover" ? FRIENDS_CROSSOVER_PROTOCOL
+  : option === "--frontier" ? FRIENDS_FRONTIER_PROTOCOL
   : option === "--balance" ? FRIENDS_BALANCED_PROTOCOL : undefined;
 if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText ||
     (option !== undefined && (format !== "friends" || !friendsProtocol))) {
-  throw new Error("Use model-match-benchmark <quick|full|friends|friends-full> <output.json> <count> [--claude|--crossover|--balance for friends].");
+  throw new Error("Use model-match-benchmark <quick|full|friends|friends-full> <output.json> <count> [--claude|--crossover|--balance|--frontier for friends].");
 }
 if (existsSync(output)) throw new Error("Benchmark output already exists.");
 const mode = format as PilotMode;
 const protocol = friendsProtocol ?? PILOT_PROTOCOLS[mode];
 const checkpoint = output + ".partial";
+type Usage = Record<string, { requests: number; input: number; cached: number }>;
 const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
-  record: PilotRecord; cost: number; unmetered: number; pending: number;
+  record: PilotRecord; cost: number; unmetered: number; pending: number; usage?: Usage;
 } : null;
 const seed = saved?.record.seed ?? randomBytes(32).toString("hex");
 const schedule = pilotSchedule(mode, seed, Number(countText), protocol);
@@ -41,6 +44,7 @@ const record: PilotRecord = saved?.record ?? { protocol, seed, ...(competition ?
 let cost = saved?.cost ?? 0;
 let unmetered = (saved?.unmetered ?? 0) + (saved?.pending ?? 0);
 let pending = 0;
+const usage: Usage = saved?.usage ?? {};
 let completed = 0;
 const stop = new AbortController();
 const rules = mode === "quick" ? BENCHMARK_RULES : mode === "full"
@@ -54,13 +58,31 @@ const prompt = rules + (mode === "friends" || mode === "quick" ? "" :
   "The winning side advances levels. At Joker only jokers are trump, and a successful defense ends the match. " +
   (mode === "full" ? "Partners share a level." : "Each seat has its own level. A solo dealer's defending level gain is doubled."));
 
+const prices = new Map<string, { input: number; output: number }>();
+try {
+  const response = await fetch("https://ai-gateway.vercel.sh/v1/models", {
+    signal: AbortSignal.timeout(7_000), redirect: "error",
+  });
+  if (response.ok) {
+    const { data } = await response.json() as { data: { id: string; pricing?: Record<string, string> }[] };
+    for (const { id, pricing } of data) {
+      const input = Math.max(Number(pricing?.input), Number(pricing?.input_cache_write ?? 0));
+      const output = Number(pricing?.output);
+      if (input > 0 && output > 0 && Number.isFinite(input + output)) prices.set(id, { input, output });
+    }
+  }
+} catch {
+  // Fall back to the conservative default rates when the public catalogue is unavailable.
+}
+
 function save() {
-  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending }), { mode: 0o600 });
+  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending, usage }), { mode: 0o600 });
   renameSync(checkpoint + ".next", checkpoint);
 }
 
 async function runMatch(index: number) {
   const { models, seed } = schedule[index];
+  const session = record.seed + ":" + index;
   const { picks, measurements, turnDurationsMs } = record.matches[index];
   let match = startPilot(mode, seed, competition);
   for (const [turn, pick] of picks.entries()) {
@@ -78,7 +100,10 @@ async function runMatch(index: number) {
     let pick = 0;
     if (options.length > 1) {
       pick = -1;
-      const reserve = ((Buffer.byteLength(cachedRules(prompt) + JSON.stringify(observation)) + 4_096) * 32 + 2_048 * 160) / 1_000_000;
+      const gatewayId = model.gatewayId ?? model.id;
+      const price = prices.get(gatewayId) ?? { input: 32 / 1_000_000, output: 160 / 1_000_000 };
+      const inputBytes = Buffer.byteLength(cachedRules(prompt) + serializeObservation(observation));
+      const reserve = ((inputBytes + 4_096) * price.input + GATEWAY_COMPLETION_LIMIT * price.output) * 1.25;
       const deadline = AbortSignal.timeout(budget);
       for (let attempt = 0; attempt < 2 && !deadline.aborted; attempt++) {
         stop.signal.throwIfAborted();
@@ -87,8 +112,8 @@ async function runMatch(index: number) {
         save();
         let response: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
         try {
-          response = await gatewayChoice(model.gatewayId ?? model.id, key!, prompt, observation,
-            AbortSignal.any([stop.signal, deadline, AbortSignal.timeout(45_000)]), model.effort);
+          response = await gatewayChoice(gatewayId, key!, prompt, observation,
+            AbortSignal.any([stop.signal, deadline, AbortSignal.timeout(45_000)]), model.effort, session);
         } catch (error) {
           if (error instanceof Error && /HTTP 40[0-4]\b/.test(error.message)) throw error;
         } finally {
@@ -96,6 +121,10 @@ async function runMatch(index: number) {
           if (!response?.metered) unmetered += reserve;
         }
         if (!response) continue;
+        const tokens = usage[model.id] ??= { requests: 0, input: 0, cached: 0 };
+        tokens.requests++;
+        tokens.input += response.inputTokens ?? 0;
+        tokens.cached += response.cachedInputTokens ?? 0;
         cost += response.cost;
         measured.cost += response.cost;
         if (deadline.aborted || performance.now() - start >= budget || !options[response.index]) continue;
@@ -125,7 +154,7 @@ try {
   }));
   const board = scorePilot(record);
   writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
-  console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered }));
+  console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered, usage }));
 } catch (error) {
   stop.abort();
   save();

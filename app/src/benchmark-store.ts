@@ -5,7 +5,8 @@ import { BENCHMARK_REASONING_EFFORT, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSI
   VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { refitBenchmarkRatings, scoreBenchmark } from "./model-benchmark.js";
 import type { BenchmarkOutcome, BenchmarkRecord, ModelBoard } from "./model-benchmark.js";
-import { FRIENDS_PROTOCOLS, PILOT_PROTOCOLS, pilotMode, scorePilot } from "./model-match-benchmark.js";
+import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL, FRIENDS_PROTOCOLS, PILOT_PROTOCOLS,
+  pilotMode, scorePilot } from "./model-match-benchmark.js";
 import type { PilotRecord } from "./model-match-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
@@ -142,8 +143,10 @@ export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkReco
       const { cost: _, ...scored } = scoreBenchmark(record, previous);
       board = scored;
     }
+    // Keep older readers on the latest five-player board during rollout and rollback.
+    const boardProtocol = record.protocol === FRIENDS_FRONTIER_PROTOCOL ? FRIENDS_BALANCED_PROTOCOL : record.protocol;
     await client.query("INSERT INTO arena.model_benchmarks (seed, protocol, record, board, rounds) VALUES ($1, $2, $3, $4, $5)",
-      [record.seed, record.protocol, JSON.stringify(record), JSON.stringify(board), board.rounds]);
+      [record.seed, boardProtocol, JSON.stringify(record), JSON.stringify(board), board.rounds]);
     return board;
   });
 }

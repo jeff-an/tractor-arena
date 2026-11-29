@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { cardFace, cardPoints, effectiveSuit, faceRank, InvalidMove, playTrick, SEATS, tractorLeads } from "./game.js";
 import { drawBids } from "./draw.js";
 import type { Play, TableSeat, Trump } from "./game.js";
@@ -153,6 +154,7 @@ function describe(action: FriendsAction) {
 }
 
 export class ModelAgent {
+  private readonly session = randomUUID();
   private modelMoves = 0;
   private forcedMoves = 0;
   private fallbackMoves = 0;
@@ -188,7 +190,8 @@ export class ModelAgent {
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);
         if (this.model.includes("/")) {
-          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(this.model, this.key, rules, input, signal);
+          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(this.model, this.key, rules, input, signal,
+            undefined, this.session);
           this.cachedInputTokens += cachedInputTokens ?? 0;
           this.inputTokens += inputTokens ?? 0;
           if (options[index]) return this.selected(options, index);

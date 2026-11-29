@@ -3,6 +3,7 @@ import test from "node:test";
 import { applyFriendsAction, chooseFriendsAction, friendsSeatView, newFriendsMatch } from "../src/finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch } from "../src/full-match.js";
 import { deal, houseMove, playCards, seatView } from "../src/game.js";
+import { gatewayChoice, serializeObservation } from "../src/gateway-model.js";
 import { ModelAgent, modelOptions } from "../src/model-agent.js";
 
 test("model shortlists contain legal moves throughout four- and five-seat deals", () => {
@@ -66,4 +67,46 @@ test("runner applies a model-selected move and falls back if the provider return
   assert.equal(mock.mock.callCount(), 2);
   assert.deepEqual(model.stats(), { model: "local-model-test", modelMoves: 1, forcedMoves: 0, fallbackMoves: 2, differentMoves: 1,
     inputTokens: 0, cachedInputTokens: 0 });
+});
+
+test("both observation shapes put the shared draw history ahead of turn-specific fields", () => {
+  const decision = { seat: 1 as const, drawn: 3, elapsedMs: 919, action: "pass" as const };
+  const position = { phase: "draw", draw: { drawn: 3, decisions: [decision] } };
+  const flat = serializeObservation({ ...position, options: ["pass"] });
+  const nested = serializeObservation({ position, options: ["pass"] });
+  const drawHistory = { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
+    rows: [[1, 3, 919, "pass", [], false]] };
+  assert.ok(flat.startsWith(JSON.stringify({ drawHistory }).slice(0, -1)));
+  assert.ok(nested.startsWith(JSON.stringify({ drawHistory }).slice(0, -1)));
+  assert.deepEqual(JSON.parse(flat), { drawHistory, phase: "draw", options: ["pass"], draw: { drawn: 3 } });
+  assert.deepEqual(JSON.parse(nested), { drawHistory, position: { phase: "draw", draw: { drawn: 3 } }, options: ["pass"] });
+  const finished = serializeObservation({ phase: "play", drawDecisions: [decision], options: ["play"] });
+  assert.ok(finished.startsWith(JSON.stringify({ drawHistory }).slice(0, -1)));
+});
+
+test("Gemini prefers Vertex and keeps affinity within a table while other models share stable rules", async (t) => {
+  const requests: { affinity: string | null; payload: { model: string;
+    providerOptions: { gateway: { order?: string[] } } } }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const payload = JSON.parse(String(init.body));
+    requests.push({ affinity: new Headers(init.headers).get("x-session-affinity"), payload });
+    return Response.json({ model: payload.model, usage: { cost: 0.01, prompt_tokens: 6_000,
+      prompt_tokens_details: { cached_tokens: 4_200 } }, choices: [{ finish_reason: "stop", message: { content: '{"option":0}' } }] });
+  });
+  const signal = new AbortController().signal;
+  const ask = (model: string, table: string, choice: string) =>
+    gatewayChoice(model, "fixture-key", "Play Tractor.", { options: [choice] }, signal, "low", table);
+  const gemini = "google/gemini-4-neon";
+  const answer = await ask(gemini, "private-table-a", "pass");
+  await ask(gemini, "private-table-a", "another-pass");
+  await ask(gemini, "private-table-b", "pass");
+  await ask("anthropic/claude-fable-5.2", "private-table-a", "pass");
+  await ask("anthropic/claude-fable-5.2", "private-table-b", "another-pass");
+  assert.equal(answer.cachedInputTokens, 4_200);
+  assert.deepEqual(requests[0].payload.providerOptions.gateway.order, ["vertex", "google"]);
+  assert.match(requests[0].affinity!, /^tractor-[a-f0-9]{32}$/);
+  assert.equal(requests[0].affinity, requests[1].affinity);
+  assert.notEqual(requests[0].affinity, requests[2].affinity);
+  assert.equal(requests[3].payload.providerOptions.gateway.order, undefined);
+  assert.equal(requests[3].affinity, requests[4].affinity);
 });

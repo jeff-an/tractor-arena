@@ -23,8 +23,9 @@ export type PilotMode = keyof typeof PILOT_PROTOCOLS;
 export const FRIENDS_CLAUDE_PROTOCOL = "tractor-model-friends-v2";
 export const FRIENDS_CROSSOVER_PROTOCOL = "tractor-model-friends-v3";
 export const FRIENDS_BALANCED_PROTOCOL = "tractor-model-friends-v4";
+export const FRIENDS_FRONTIER_PROTOCOL = "tractor-model-friends-v5";
 export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOCOL,
-  FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_BALANCED_PROTOCOL];
+  FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_BALANCED_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL];
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[]; turnDurationsMs?: number[] };
@@ -44,24 +45,41 @@ export function pilotMode(protocol: string): PilotMode | undefined {
 
 export function pilotSchedule(mode: PilotMode, seed: string, count: number, protocol: string = PILOT_PROTOCOLS[mode]) {
   if (mode === "quick") {
-    if (protocol !== PILOT_PROTOCOLS.quick || !/^[a-f0-9]{64}$/.test(seed) || !validCampaign(VARIANT_BENCHMARK_VERSION, count)) {
-      throw new Error("Four-player competition rounds use a complete variant campaign.");
+    if (protocol !== PILOT_PROTOCOLS.quick || !/^[a-f0-9]{64}$/.test(seed) ||
+        (count !== 12 && !validCampaign(VARIANT_BENCHMARK_VERSION, count))) {
+      throw new Error("Four-player competition rounds use 12, 72, or 144 rounds.");
+    }
+    if (count === 12) {
+      const rounds = schedule(seed, 18, VARIANT_BENCHMARK_VERSION);
+      const blocks = rounds.filter((_, index) => index % SEATS.length === 0);
+      // Select the first three complete rotations that cover every model.
+      for (const [first, a] of blocks.entries()) {
+        for (let second = first + 1; second < blocks.length; second++) {
+          const covered = [...a.models, ...blocks[second].models];
+          const third = blocks.findIndex(({ models }, index) => index > second &&
+            new Set([...covered, ...models]).size === VARIANT_BENCHMARK_MODELS.length);
+          if (third !== -1) return [first, second, third].flatMap(index =>
+            rounds.slice(index * SEATS.length, (index + 1) * SEATS.length));
+        }
+      }
+      throw new Error("Could not cover the model roster in three blocks.");
     }
     return schedule(seed, count / SEATS.length, VARIANT_BENCHMARK_VERSION);
   }
   const seats = mode === "full" ? SEATS : FRIENDS_SEATS;
   if (pilotMode(protocol) !== mode || !/^[a-f0-9]{64}$/.test(seed) || !Number.isSafeInteger(count) ||
       count < seats.length || count > 30 || count % (mode === "full" ? 12 : seats.length) !== 0 ||
-      (protocol === FRIENDS_BALANCED_PROTOCOL && count !== 15)) {
+      ([FRIENDS_BALANCED_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL].includes(protocol) && count !== 15)) {
     throw new Error("Complete pilot blocks must rotate through every seat.");
   }
   const [a, b, c, d] = shuffled(roster.slice(0, 4), randomSource(seed + ":partnerships"));
   const partnerships = [[a, b, c, d], [a, c, b, d], [a, b, d, c]];
   const friendsRoster = mode === "friends-full" ? [...roster.slice(0, 4), "openai/gpt-6-luna@high"]
     : protocol === FRIENDS_CLAUDE_PROTOCOL ? claudeRoster : roster;
-  const peers = protocol === FRIENDS_CROSSOVER_PROTOCOL
-    ? shuffled([...new Set([...roster, ...claudeRoster])].filter(id => !crossoverModels.includes(id)),
-      randomSource(seed + ":lineups")) : [];
+  const anchors = protocol === FRIENDS_FRONTIER_PROTOCOL ? comparisonModels.slice(0, 2) : crossoverModels;
+  const pool = protocol === FRIENDS_FRONTIER_PROTOCOL ? VARIANT_BENCHMARK_MODELS.map(model => model.id)
+    : protocol === FRIENDS_CROSSOVER_PROTOCOL ? [...new Set([...roster, ...claudeRoster])] : [];
+  const peers = shuffled(pool.filter(id => !anchors.includes(id)), randomSource(seed + ":lineups"));
   const [extraA, extraB] = shuffled(["openai/gpt-6.2-sol", "google/gemini-4-carbon"], randomSource(seed + ":extras"));
   const astra = "openai/gpt-6.2-astra";
   const luna = "openai/gpt-6-luna";
@@ -69,7 +87,7 @@ export function pilotSchedule(mode: PilotMode, seed: string, count: number, prot
   return Array.from({ length: count / seats.length }, (_, block) => {
     const deck = createHash("sha256").update(seed + ":pilot:" + block).digest("hex");
     const lineup = protocol === FRIENDS_BALANCED_PROTOCOL ? [...comparisonModels, ...balancedLineups[block]]
-      : peers.length ? [...crossoverModels, ...Array.from({ length: 3 }, (_, offset) =>
+      : peers.length ? [...anchors, ...Array.from({ length: 3 }, (_, offset) =>
       peers[(block * 3 + offset) % peers.length])] : friendsRoster;
     const models = mode === "full" ? partnerships[block % partnerships.length]
       : shuffled(lineup, randomSource(deck + ":seats"));

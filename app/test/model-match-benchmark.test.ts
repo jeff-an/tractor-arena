@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
+import { VARIANT_BENCHMARK_MODELS } from "../src/gateway-model.js";
+import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
   pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "../src/model-match-benchmark.js";
 import type { PilotMode } from "../src/model-match-benchmark.js";
 
@@ -70,3 +71,25 @@ for (const [mode, count, protocol] of [
     assert.throws(() => scorePilot({ protocol, seed, matches }), /legal shortlist/);
   });
 }
+
+test("short competition campaigns rotate all seats and include the full frontier roster", () => {
+  for (const [mode, count, protocol] of [
+    ["quick", 12, PILOT_PROTOCOLS.quick], ["friends", 15, FRIENDS_FRONTIER_PROTOCOL],
+  ] as const) {
+    for (const byte of ["23", "48", "91"]) {
+      const schedule = pilotSchedule(mode, byte.repeat(32), count, protocol);
+      const seatCount = schedule[0].models.length;
+      assert.equal(schedule.length, count);
+      assert.equal(new Set(schedule.map(game => game.seed)).size, 3);
+      assert.deepEqual(new Set(schedule.flatMap(game => game.models)), new Set(VARIANT_BENCHMARK_MODELS.map(model => model.id)));
+      for (let start = 0; start < count; start += seatCount) {
+        const rotations = schedule.slice(start, start + seatCount);
+        for (const model of rotations[0].models) {
+          const seats = rotations.map(game => game.models.indexOf(model));
+          assert.ok(seats.every(seat => seat >= 0));
+          assert.equal(new Set(seats).size, seatCount);
+        }
+      }
+    }
+  }
+});

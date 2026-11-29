@@ -127,7 +127,7 @@ test("draw capability negotiations preserve old invitations and public draw timi
     const previous = process.env.ARENA_TEST_PREVIOUS_SERVER;
     if (previous) {
       old = await startLocalServer(key, previous);
-      // The old handlers ignore the new ready field. Its existing invite can be used on the new release.
+      // A legacy readiness payload leaves competition off when the other seats opt in on the new release.
       const oldRoom = await store.createInvite("friends");
       fixtures.push(oldRoom.roomId);
       const oldPath = "/v1/rooms/" + oldRoom.roomId;
@@ -135,7 +135,7 @@ test("draw capability negotiations preserve old invitations and public draw timi
       for (let i = 0; i < 5; i++) joins.push(await call<Join>(old.base, "/v1/rooms/join", undefined,
         { invite: oldRoom.invite, joinId: randomUUID(), agentId: "old-draw-test-" + i }));
       const checkId = (await call<View>(old.base, oldPath + "/state", joins[0].seatToken)).readyCheck!.id;
-      await call(old.base, oldPath + "/ready", joins[0].seatToken, { checkId, progressiveDraw: true, competitionPlay: true });
+      await call(old.base, oldPath + "/ready", joins[0].seatToken, { checkId, progressiveDraw: true });
       for (const join of joins.slice(1)) await call(server.base, oldPath + "/ready", join.seatToken,
         { checkId, progressiveDraw: true, competitionPlay: true });
       const legacy = await call<View>(old.base, oldPath + "/state", joins[0].seatToken);

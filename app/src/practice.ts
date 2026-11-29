@@ -267,7 +267,7 @@ export class Practice {
         options: options.map(option => "cards" in option ? { type: option.type, cards: option.cards.map(cardFace) } : option),
       };
       response = await this.choose(row.model!, this.gatewayKey!, BENCHMARK_RULES, observation,
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
+        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, row.id);
     } catch {
       // Keep the table paused for an explicit retry if the provider did not return a usable move.
     }
