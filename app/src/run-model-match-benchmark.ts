@@ -23,6 +23,8 @@ const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8
 } : null;
 const seed = saved?.record.seed ?? randomBytes(32).toString("hex");
 const schedule = pilotSchedule(mode, seed, Number(countText), protocol);
+const parallelism = Number(process.env.ARENA_PILOT_PARALLELISM ?? schedule.length);
+if (!Number.isSafeInteger(parallelism) || parallelism < 1) throw new Error("Set pilot parallelism to a positive integer.");
 const catalogue = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model]));
 if (saved && (saved.record.protocol !== protocol || saved.record.matches.length !== schedule.length)) {
   throw new Error("The partial run uses a different mode or match count.");
@@ -113,7 +115,10 @@ async function runMatch(index: number) {
 }
 
 try {
-  await Promise.all(schedule.map((_, index) => runMatch(index)));
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(parallelism, schedule.length) }, async () => {
+    while (next < schedule.length) await runMatch(next++);
+  }));
   const board = scorePilot(record);
   writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
   console.log(JSON.stringify({ mode, matches: board.rounds, ...board.pilot, cost, unmetered }));
