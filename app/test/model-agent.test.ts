@@ -158,3 +158,59 @@ test("Gemini timed prompts compact draw rows while retaining passes, declaration
     [1, 7, 919, "pass", [], false], [2, 8, 421, "declare", [22], false], [3, 9, 15_000, "pass", [], true],
   ]);
 });
+
+test("Claude Gateway turns retain the exact prefix and append only the new public history", async t => {
+  const requests: { messages: { role: string; content: string; reasoning_details?: unknown[] }[] }[] = [];
+  const reasoning = [{ type: "reasoning.encrypted", data: "fixture-signed-reasoning" }];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    requests.push(request);
+    return Response.json({ model: request.model, choices: [{ finish_reason: "stop",
+      message: { content: '{"option":0}', reasoning_details: reasoning } }] });
+  });
+  const model = "anthropic/claude-opus-5.5";
+  const signal = new AbortController().signal;
+  const pass = { seat: 0 as const, drawn: 1, elapsedMs: 100, action: "pass" as const };
+  const declare = { seat: 1 as const, drawn: 2, elapsedMs: 400, action: "declare" as const, cards: [9] };
+  const first = await gatewayChoice(model, "fixture-key", "Play Tractor.",
+    { drawDecisions: [pass], options: ["pass"], hand: ["private-seat-zero"] }, signal, "low", "seat-0", undefined, { tricks: [] });
+  assert.ok(first.conversation);
+  const trick = { plays: [{ seat: 0 as const, cards: [7] }], winner: 0 as const, points: 5 };
+  const second = await gatewayChoice(model, "fixture-key", "Play Tractor.",
+    { drawDecisions: [pass, declare], options: ["play"], recentTricks: [trick], hand: ["current-seat-zero"] },
+    signal, "low", "seat-0", undefined, { previous: first.conversation, tricks: [trick] });
+  assert.ok(second.conversation);
+  assert.deepEqual(requests[1].messages.slice(0, 2), requests[0].messages);
+  assert.deepEqual(requests[1].messages[2], { role: "assistant", content: '{"option":0}', reasoning_details: reasoning });
+  assert.deepEqual(JSON.parse(requests[1].messages[3].content), {
+    drawHistory: { rows: [[1, 2, 400, "declare", [9], false]] },
+    completedTricks: [{ winner: 0, points: 5, plays: [{ seat: 0, cards: ["9C"] }] }],
+    options: ["play"], hand: ["current-seat-zero"],
+  });
+  await gatewayChoice(model, "fixture-key", "Play Tractor.", { options: ["play"], hand: ["private-seat-one"] },
+    signal, "low", "seat-1", undefined, { tricks: [] });
+  assert.equal(requests[2].messages.length, 2);
+  assert.ok(!JSON.stringify(requests[2]).includes("private-seat-zero"));
+  assert.equal(first.conversation.messages.length, 2);
+});
+
+test("direct OpenAI keeps prior messages only within the same runner round", async t => {
+  const game = deal("direct-conversation");
+  const view = seatView(game, game.actor);
+  const reference = { type: "play" as const, cards: houseMove(game) };
+  assert.ok(modelOptions(view, reference).length > 1);
+  const sent: { role: string; content: string }[][] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.store, false);
+    sent.push(request.input);
+    return Response.json({ status: "completed", output: [
+      { content: [{ type: "output_text", text: '{"option":0}' }] },
+    ] });
+  });
+  const model = new ModelAgent("gpt-6-luna", "fixture-key");
+  for (const deal of [1, 1, 2]) await model.choose({ ...view, deal }, reference, Date.now() + 30_000);
+  assert.deepEqual(sent.map(messages => messages.length), [1, 3, 1]);
+  assert.deepEqual(sent[1][0], sent[0][0]);
+  assert.deepEqual(sent[1][1], { role: "assistant", content: '{"option":0}' });
+});

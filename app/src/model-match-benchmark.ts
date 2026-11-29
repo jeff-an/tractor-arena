@@ -30,7 +30,7 @@ type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
 type PilotPlay = { picks: number[]; measurements: Sample[]; turnDurationsMs?: number[] };
 export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[]; competition?: true;
-  inference?: typeof TIMED_INFERENCE; compactGeminiDraw?: true };
+  inference?: typeof TIMED_INFERENCE; compactGeminiDraw?: true; appendModelTurns?: true };
 const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carbon",
   "google/gemini-4-hydrogen", "openai/gpt-6.2-astra"];
 const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",

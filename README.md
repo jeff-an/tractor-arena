@@ -90,6 +90,8 @@ Append `--frontier` to a 15-round `friends` run to test all nine model configura
 
 Model prompts put the rules and public draw history before the changing turn state. New timed Gemini 4 prompts shorten the encoding of each draw row while retaining its seat, draw count, elapsed time, revealed cards, and timeout status. Gemini 4 requests prefer Vertex via AI Gateway and keep routing affinity within each table. Cache reuse is implicit. Inspect the runner's input and cached token totals by model to measure it. [Gemini context caching](https://aistudio.google.com/docs/caching)
 
+OpenAI and Anthropic stock agents append the latest position, newly observed draw decisions and completed tricks, and the model's reply to a conversation scoped to one seat and round. Practice games and competition checkpoints retain that context privately so a restarted worker can resume it. Completed archives retain the inference profile marker and the scored actions. Existing benchmark checkpoints continue with their original prompt format.
+
 Stock Gateway turns and new competition simulations use concise rules and request the same model's fast service tier for Claude Fable and Luna High. The timed profile requests Gemini Carbon's lowest Gateway effort. Fast service tiers have higher token prices. Competition archives identify the timed inference profile, and the runner reports valid decisions, deadline misses, and early failures by model. Publication replays a timed archive and requires at most 5% reference-bot decisions per model. A failed check leaves the local replay available for analysis. Resume and publish a timed archive with the operator revision that created it so its inference profile and publication checks stay consistent.
 
 ## Headless pilot

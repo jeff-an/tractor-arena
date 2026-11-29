@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DrawDecision } from "./draw.js";
+import { appendModelTurn, CONVERSATION_GUIDE } from "./model-conversation.js";
+import type { AssistantMessage, ConversationTurn, ModelConversation } from "./model-conversation.js";
 
 export const BENCHMARK_MODELS = [
   { id: "openai/gpt-6-luna", name: "GPT-6 Luna", lab: "OpenAI" },
@@ -132,23 +134,36 @@ export function gatewayPrompt(model: string, rules: string, observation: Observa
     content: serializeObservation(observation, compactDraw) };
 }
 
+export function gatewayMessages(model: string, rules: string, observation: Observation, inference?: TimedInference,
+  turn?: ConversationTurn) {
+  const { system, content } = gatewayPrompt(model, rules, observation, inference);
+  const conversation = turn ? appendModelTurn(content, turn) : undefined;
+  return {
+    messages: [
+      { role: "system", content: conversation ? system + "\n\n" + CONVERSATION_GUIDE : system },
+      ...(conversation?.messages ?? [{ role: "user", content }]),
+    ],
+    conversation,
+  };
+}
+
 export async function gatewayChoice(
   model: string, key: string, rules: string, position: Observation, signal: AbortSignal,
-  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string, inference?: TimedInference,
+  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string, inference?: TimedInference, turn?: ConversationTurn,
 ): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number;
-  inputTokens?: number; cachedInputTokens?: number }> {
-  const { system, content } = gatewayPrompt(model, rules, position, inference);
+  inputTokens?: number; cachedInputTokens?: number; conversation?: ModelConversation }> {
+  const { messages, conversation } = gatewayMessages(model, rules, position, inference, turn);
   const timed = Boolean(inference);
   const gemini = model.startsWith("google/gemini-4-");
   const requestedEffort = timed && model === "google/gemini-4-carbon" && effort === "low" ? "minimal" : effort;
   const affinity = createHash("sha256")
-    .update(model + "\0" + system + (gemini && session ? "\0" + session : "")).digest("hex").slice(0, 32);
+    .update(model + "\0" + messages[0].content + ((gemini || turn) && session ? "\0" + session : "")).digest("hex").slice(0, 32);
   const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
     method: "POST", redirect: "error", signal,
     headers: { authorization: "Bearer " + key, "content-type": "application/json", "x-session-affinity": "tractor-" + affinity },
     body: JSON.stringify({
       model,
-      messages: [{ role: "system", content: system }, { role: "user", content }],
+      messages,
       providerOptions: { gateway: { caching: "auto", ...(gemini ? { order: ["vertex", "google"] } : {}) } },
       ...(timed ? { reasoning: { effort: requestedEffort } } : { reasoning_effort: effort }),
       max_completion_tokens: gatewayCompletionLimit(model, timed),
@@ -163,7 +178,7 @@ export async function gatewayChoice(
   }
   const result = await response.json() as { model?: string; usage?: { cost?: number; completion_tokens?: number;
     prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
-    choices?: { message?: { content?: string }; finish_reason?: string }[] };
+    choices?: { message?: { content?: string; reasoning_details?: unknown[] }; finish_reason?: string }[] };
   const choice = result.choices?.[0];
   if (!result.model || (result.model !== model && result.model !== fastModels.get(model))) {
     throw new Error("Gateway reported a different model.");
@@ -179,7 +194,13 @@ export async function gatewayChoice(
       // Record billed malformed completions as invalid choices.
     }
   }
+  if (conversation && index !== -1) {
+    const message: AssistantMessage = { role: "assistant", content: choice!.message!.content! };
+    if (Array.isArray(choice?.message?.reasoning_details)) message.reasoning_details = choice.message.reasoning_details;
+    conversation.messages.push(message);
+  }
   return { index, cost: cost ?? 0, metered: cost !== null, finish: choice?.finish_reason ?? "missing",
     outputTokens: result.usage?.completion_tokens ?? 0, inputTokens: result.usage?.prompt_tokens,
-    cachedInputTokens: result.usage?.prompt_tokens_details?.cached_tokens };
+    cachedInputTokens: result.usage?.prompt_tokens_details?.cached_tokens,
+    ...(conversation && index !== -1 ? { conversation } : {}) };
 }

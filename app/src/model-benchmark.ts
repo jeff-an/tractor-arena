@@ -19,7 +19,7 @@ export type BenchmarkRound = {
   measurements?: (PerformanceSample | null)[];
   turnDurationsMs?: number[];
 };
-export type BenchmarkRecord = { protocol: string; seed: string; rounds: BenchmarkRound[] };
+export type BenchmarkRecord = { protocol: string; seed: string; rounds: BenchmarkRound[]; appendModelTurns?: true };
 
 export function validCampaign(protocol: string, rounds: number): boolean {
   const blockSize = { [BENCHMARK_VERSION]: 12, [EXPANDED_BENCHMARK_VERSION]: 60,

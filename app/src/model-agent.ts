@@ -6,6 +6,8 @@ import { FRIENDS_SEATS, isFriendsView } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
 import { BENCHMARK_RULES, cachedRules, COMPACT_TIMED_INFERENCE, FRIENDS_BENCHMARK_RULES, gatewayChoice,
   serializeObservation, timedGatewayModel } from "./gateway-model.js";
+import { appendModelTurn, CONVERSATION_GUIDE, usesModelConversation } from "./model-conversation.js";
+import type { ConversationTurn, ModelConversation } from "./model-conversation.js";
 import type { gameSeatView } from "./room-state.js";
 
 type View = ReturnType<typeof gameSeatView>;
@@ -156,6 +158,7 @@ function describe(action: FriendsAction) {
 
 export class ModelAgent {
   private readonly session = randomUUID();
+  private memory?: { round: string; conversation: ModelConversation };
   private modelMoves = 0;
   private forcedMoves = 0;
   private fallbackMoves = 0;
@@ -187,15 +190,25 @@ export class ModelAgent {
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);
         const rules = isFriendsView(view) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
+        const round = [view.ruleset, "deal" in view ? view.deal : 1, view.seat].join(":");
+        const turn = usesModelConversation(this.model) ? {
+          previous: this.memory?.round === round ? this.memory.conversation : undefined, tricks,
+        } : undefined;
         if (this.model.includes("/")) {
-          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(
-            timedGatewayModel(this.model), this.key, rules, input, signal, undefined, this.session, COMPACT_TIMED_INFERENCE);
+          const { index, cachedInputTokens, inputTokens, conversation } = await gatewayChoice(
+            timedGatewayModel(this.model), this.key, rules, input, signal, undefined, this.session, COMPACT_TIMED_INFERENCE, turn);
           this.cachedInputTokens += cachedInputTokens ?? 0;
           this.inputTokens += inputTokens ?? 0;
-          if (options[index]) return this.selected(options, index);
+          if (!signal.aborted && options[index]) {
+            if (conversation) this.memory = { round, conversation };
+            return this.selected(options, index);
+          }
         } else {
-          const index = await this.openAIChoice(rules, input, signal);
-          if (options[index]) return this.selected(options, index);
+          const { index, conversation } = await this.openAIChoice(rules, input, signal, turn);
+          if (!signal.aborted && options[index]) {
+            if (conversation) this.memory = { round, conversation };
+            return this.selected(options, index);
+          }
         }
       } catch {
         // The reference action is available for timeout, provider failure, and invalid output.
@@ -211,15 +224,19 @@ export class ModelAgent {
     return options[index];
   }
 
-  private async openAIChoice(rules: string, input: Parameters<typeof serializeObservation>[0], signal: AbortSignal): Promise<number> {
+  private async openAIChoice(rules: string, input: Parameters<typeof serializeObservation>[0], signal: AbortSignal,
+    turn?: ConversationTurn): Promise<{ index: number; conversation?: ModelConversation }> {
     const reasoning = this.model.startsWith("gpt-6") ? { effort: "low" }
       : /^gpt-5-(mini|nano)(-|$)/.test(this.model) ? { effort: "minimal" } : undefined;
+    const content = serializeObservation(input);
+    const conversation = turn && appendModelTurn(content, turn);
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST", redirect: "error", signal,
       headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
       body: JSON.stringify({
         model: this.model, store: false, max_output_tokens: this.model.startsWith("gpt-6") ? 2_048 : 256,
-        ...(reasoning ? { reasoning } : {}), instructions: cachedRules(rules), input: serializeObservation(input),
+        ...(reasoning ? { reasoning } : {}), instructions: cachedRules(rules) + (conversation ? "\n\n" + CONVERSATION_GUIDE : ""),
+        input: conversation?.messages ?? content,
         text: { format: { type: "json_schema", name: "tractor_action", strict: true,
           schema: { type: "object", properties: { option: { type: "integer" } },
             required: ["option"], additionalProperties: false } } },
@@ -227,7 +244,7 @@ export class ModelAgent {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      return -1;
+      return { index: -1 };
     }
     const payload = await response.json() as { status?: string; output?: { content?: { type: string; text?: string }[] }[];
       usage?: { input_tokens?: number; input_tokens_details?: { cached_tokens?: number } } };
@@ -235,6 +252,10 @@ export class ModelAgent {
     this.cachedInputTokens += payload.usage?.input_tokens_details?.cached_tokens ?? 0;
     const output = payload.output?.flatMap(entry => entry.content ?? []).find(entry => entry.type === "output_text")?.text;
     const index: unknown = output ? JSON.parse(output).option : null;
-    return payload.status === "completed" && typeof index === "number" && Number.isSafeInteger(index) ? index : -1;
+    if (payload.status !== "completed" || typeof index !== "number" || !Number.isSafeInteger(index) || !output) {
+      return { index: -1 };
+    }
+    conversation?.messages.push({ role: "assistant", content: output });
+    return { index, conversation };
   }
 }

@@ -3,10 +3,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { deal, playCards } from "./game.js";
 import { BENCHMARK_RULES, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION,
-  benchmarkModels, cachedRules, gatewayChoice } from "./gateway-model.js";
+  benchmarkModels, gatewayChoice, gatewayMessages } from "./gateway-model.js";
 import { TURN_MS } from "./room-state.js";
 import { choices, observation, schedule, scoreBenchmark, validCampaign } from "./model-benchmark.js";
 import type { BenchmarkRecord, BenchmarkRound } from "./model-benchmark.js";
+import { usesModelConversation } from "./model-conversation.js";
+import type { ModelConversation } from "./model-conversation.js";
 
 const args = process.argv.slice(2);
 const expanded = args[0] === "--expanded";
@@ -16,10 +18,13 @@ const [output, count = variants ? "72" : expanded ? "60" : "24", requestedSeed] 
 const checkpoint = output + ".partial";
 const saved = output && existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
   protocol: string; seed: string; rounds: (BenchmarkRound | null)[]; cost: number; unmeteredReserve?: number; failedAttempts?: number[];
+  appendModelTurns?: true;
 } : null;
 const seed = requestedSeed ?? saved?.seed ?? randomBytes(32).toString("hex");
 const rounds = Number(count);
 const protocol = variants ? VARIANT_BENCHMARK_VERSION : expanded ? EXPANDED_BENCHMARK_VERSION : BENCHMARK_VERSION;
+const appendTurns = saved ? saved.appendModelTurns === true : true;
+const checkpointProtocol = appendTurns ? protocol + ":append-model-turns" : protocol;
 if (!output || !validCampaign(protocol, rounds) || !/^[a-f0-9]{64}$/.test(seed)) {
   throw new Error("Use model-benchmark [--expanded|--variants] <output.json> [rounds] [64-character hex seed].");
 }
@@ -31,7 +36,7 @@ if (!Number.isFinite(limit) || limit <= 0) throw new Error("Invalid benchmark co
 const concurrency = Number(process.env.ARENA_BENCHMARK_CONCURRENCY ?? (expanded ? "60" : "24"));
 if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 60) throw new Error("Invalid benchmark concurrency.");
 if (existsSync(output)) throw new Error("Benchmark output already exists.");
-if (saved && (saved.seed !== seed || saved.protocol !== protocol || saved.rounds.length !== rounds)) {
+if (saved && (saved.seed !== seed || saved.protocol !== checkpointProtocol || saved.rounds.length !== rounds)) {
   throw new Error("The partial run uses a different seed or benchmark protocol.");
 }
 const scheduled = schedule(seed, rounds / 4, protocol);
@@ -49,7 +54,8 @@ const MAX_ROUND_ATTEMPTS = 3;
 class UnscoredRound extends Error {}
 
 function saveProgress() {
-  writeFileSync(checkpoint + ".next", JSON.stringify({ protocol, seed, rounds: results, cost, unmeteredReserve, failedAttempts }),
+  writeFileSync(checkpoint + ".next", JSON.stringify({ protocol: checkpointProtocol, seed, rounds: results, cost,
+    unmeteredReserve, failedAttempts, ...(appendTurns ? { appendModelTurns: true } : {}) }),
     { mode: 0o600 });
   renameSync(checkpoint + ".next", checkpoint);
 }
@@ -61,10 +67,10 @@ function turnElapsed(start: number, signal: AbortSignal, model: string): number 
   return elapsed;
 }
 
-function reserveRequest(position: object) {
+function reserveRequest(inputBytes: number) {
   // Allow four times the most expensive roster model's listed token rates.
   // Byte counts and fixed overhead conservatively bound prompt tokens.
-  const input = Buffer.byteLength(cachedRules(BENCHMARK_RULES) + JSON.stringify(position)) + 4_096;
+  const input = inputBytes + 4_096;
   const reserve = (input * 32 + 2_048 * 160) / 1_000_000;
   if (cost + unmeteredReserve + inFlightReserve + reserve > limit) {
     throw new Error("Gateway benchmark reached the configured spend limit.");
@@ -78,6 +84,7 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
   const turnDurationsMs: number[] = [];
   const record: BenchmarkRound = { ...round, actions: [], decisions: [0, 0, 0, 0], retries: 0, cost: 0, turnDurationsMs };
   const measurements = round.models.map(() => ({ cost: 0, ms: 0, metered: true }));
+  const conversations: (ModelConversation | undefined)[] = [];
   while (game.phase !== "finished") {
     stop.signal.throwIfAborted();
     const turnStart = performance.now();
@@ -90,14 +97,21 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
       const turnSignal = AbortSignal.any([stop.signal, AbortSignal.timeout(Math.max(1,
         Math.floor(TURN_MS - turnElapsed(turnStart, stop.signal, model.id))))]);
       const position = observation(game, options);
+      const gatewayId = model.gatewayId ?? model.id;
+      const turn = appendTurns && usesModelConversation(gatewayId) ? {
+        previous: conversations[game.actor], tricks: game.tricks,
+      } : undefined;
+      const { messages } = gatewayMessages(gatewayId, BENCHMARK_RULES, position, undefined, turn);
+      const inputBytes = Buffer.byteLength(JSON.stringify(messages));
       for (let attempt = 0; ; attempt++) {
         turnElapsed(turnStart, turnSignal, model.id);
-        const reserve = reserveRequest(position);
+        const reserve = reserveRequest(inputBytes);
         let result: Awaited<ReturnType<typeof gatewayChoice>> | undefined;
         try {
           try {
-            result = await gatewayChoice(model.gatewayId ?? model.id, key!, BENCHMARK_RULES, position,
-              AbortSignal.any([turnSignal, AbortSignal.timeout(45_000)]), model.effort);
+            result = await gatewayChoice(gatewayId, key!, BENCHMARK_RULES, position,
+              AbortSignal.any([turnSignal, AbortSignal.timeout(45_000)]), model.effort,
+              turn ? seed + ":" + round.seed + ":" + game.actor : undefined, undefined, turn);
           } finally {
             inFlightReserve -= reserve;
             if (!result?.metered) unmeteredReserve += reserve;
@@ -111,6 +125,7 @@ async function play(round: typeof scheduled[number]): Promise<BenchmarkRound> {
             throw new Error(model.id + " did not choose a legal option (" + result.finish + ", output tokens " + result.outputTokens + ").");
           }
           index = result.index;
+          conversations[game.actor] = result.conversation;
           record.decisions[game.actor]++;
           measured.ms += performance.now() - start;
           break;
@@ -158,7 +173,7 @@ try {
   }));
   const finished = results.filter((round): round is BenchmarkRound => round !== null);
   if (finished.length !== scheduled.length) throw new Error("The balanced campaign did not finish. Completed rounds were saved.");
-  const record: BenchmarkRecord = { protocol, seed, rounds: finished };
+  const record: BenchmarkRecord = { protocol, seed, rounds: finished, ...(appendTurns ? { appendModelTurns: true } : {}) };
   const score = scoreBenchmark(record);
   writeFileSync(output, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600 });
   console.log(JSON.stringify({ rounds: score.rounds, entries: score.entries,

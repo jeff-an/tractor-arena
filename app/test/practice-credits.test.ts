@@ -6,6 +6,7 @@ import { Credits } from "../src/credits.js";
 import { makePool } from "../src/db.js";
 import { houseMove } from "../src/game.js";
 import type { Game } from "../src/game.js";
+import type { gatewayChoice } from "../src/gateway-model.js";
 import { Practice } from "../src/practice.js";
 import { startLocalServer } from "./local-server.js";
 
@@ -33,13 +34,25 @@ test("practice and prepaid credits protect owner access, restore existing runner
     return { id: stripeSession, url: "https://checkout.stripe.com/c/pay/" + stripeSession };
   });
   let providerCalls = 0;
-  const practice = new Practice(pool, key, "isolated-gateway-fixture", async (model, _key, _rules, input) => {
+  let resumedFromMemory = false;
+  const choose: typeof gatewayChoice = async (model, _key, _rules, input, _signal, _effort, session, _inference, turn) => {
     assert.equal(model, hosted);
     assert.ok(input.options.length > 1);
     assert.equal(Object.hasOwn(input, "hands"), false);
+    assert.ok(turn);
+    const marker = "private-model-conversation:" + session;
+    if (turn.previous) {
+      assert.ok(turn.previous.messages.every(message => message.content === marker || message.content === '{"option":0}'));
+      resumedFromMemory = true;
+    }
     providerCalls++;
-    return { index: 0, cost: 0.01, metered: true, finish: "stop", outputTokens: 3 };
-  });
+    return { index: 0, cost: 0.01, metered: true, finish: "stop", outputTokens: 3, conversation: {
+      drawCount: 0, trickCount: turn.tricks.length, messages: [
+        ...(turn.previous?.messages ?? []), { role: "user", content: marker }, { role: "assistant", content: '{"option":0}' },
+      ],
+    } };
+  };
+  const practice = new Practice(pool, key, "isolated-gateway-fixture", choose);
 
   async function call(path: string, opts: { cookie?: string; data?: object; method?: string; bearer?: string; origin?: string } = {}) {
     return fetch(server.base + path, { method: opts.method ?? (opts.data ? "POST" : "GET"),
@@ -154,11 +167,23 @@ test("practice and prepaid credits protect owner access, restore existing runner
     }
     assert.equal(providerCalls, 1);
     assert.equal(await credits.balance(owner.id), 25_000_000 - 12_500);
+    assert.ok(Object.hasOwn(await game(billed.id), "modelConversations"));
+    const restarted = new Practice(pool, key, "isolated-gateway-fixture", choose);
+    for (let turn = 0; turn < 24 && !resumedFromMemory; turn++) {
+      const view = await restarted.view(owner.id, billed.id);
+      assert.ok(!JSON.stringify(view).includes("private-model-conversation"));
+      if (view.canPlay) await restarted.move(billed.id, { owner: owner.id }, {
+        submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(billed.id)),
+      });
+      else await restarted.step(true, signal);
+    }
+    assert.ok(resumedFromMemory);
     const refund = signed("charge.refunded", { payment_intent: paymentIntent, currency: "usd", amount_refunded: 500 });
     await credits.webhook(refund.payload, refund.signature);
     await credits.webhook(refund.payload, refund.signature);
-    assert.equal(await credits.balance(owner.id), 20_000_000 - 12_500);
+    assert.equal(await credits.balance(owner.id), 20_000_000 - providerCalls * 12_500);
     await practice.end(owner.id, billed.id);
+    assert.ok(!Object.hasOwn(await game(billed.id), "modelConversations"));
   } finally {
     await server.stop();
     await pool.end();

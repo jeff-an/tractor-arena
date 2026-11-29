@@ -8,6 +8,8 @@ import type { Game } from "./game.js";
 import { BENCHMARK_RULES, COMPACT_TIMED_INFERENCE, EXPANDED_BENCHMARK_MODELS, gatewayChoice, timedGatewayModel } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
 import { UUID, validateString } from "./http.js";
+import { usesModelConversation } from "./model-conversation.js";
+import type { ModelConversation } from "./model-conversation.js";
 import { practiceBotMove } from "./practice-bot.js";
 import { ArenaError, hashToken } from "./room-state.js";
 
@@ -19,9 +21,10 @@ const MAX_RECENT_TABLES = 12;
 const MAX_OPEN_TABLES = 3;
 
 type Problem = "balance" | "limit" | "provider";
+type PracticeGame = Game & { modelConversations?: Partial<Record<number, ModelConversation>> };
 type PracticeRow = {
   id: string; owner_id: string; agent_id: string | null; agent_name: string | null; runner_version: string | null;
-  join_hash: string | null; model: string | null; state: Game; version: number; connected: boolean;
+  join_hash: string | null; model: string | null; state: PracticeGame; version: number; connected: boolean;
   canceled: boolean; problem: Problem | null; bot_ready: boolean; claim_id: string | null; claim_until: Date | null;
   reserved_micros: number; spent_micros: number; created_at: Date;
 };
@@ -48,12 +51,18 @@ function activeBot(row: PracticeRow, state = row.state) {
   return row.connected && !row.canceled && state.phase !== "finished" && state.actor !== 0;
 }
 
-async function saveMove(client: pg.PoolClient, row: PracticeRow, state: Game, charge = 0): Promise<number> {
+async function saveMove(client: pg.PoolClient, row: PracticeRow, state: PracticeGame, charge = 0,
+  conversation?: ModelConversation): Promise<number> {
+  const { modelConversations: _previous, ...game } = state;
+  const modelConversations = conversation
+    ? { ...row.state.modelConversations, [row.state.actor]: conversation }
+    : row.state.modelConversations;
+  const savedState = state.phase === "finished" || !modelConversations ? game : { ...game, modelConversations };
   const { rows: [saved] } = await client.query<{ version: number }>(`
     UPDATE arena.practice_games SET state = $2, version = version + 1, bot_ready = $3,
       updated_at = clock_timestamp(), claim_id = NULL, claim_until = NULL, reserved_micros = 0,
       spent_micros = spent_micros + $4
-    WHERE id = $1 RETURNING version`, [row.id, state, activeBot(row, state), charge]);
+    WHERE id = $1 RETURNING version`, [row.id, savedState, activeBot(row, state), charge]);
   return saved.version;
 }
 
@@ -214,6 +223,7 @@ export class Practice {
 
   async end(owner: string, id: string) {
     const updated = await this.pool.query(`UPDATE arena.practice_games SET canceled = true, bot_ready = false,
+      state = state - 'modelConversations',
       version = version + 1, updated_at = clock_timestamp() WHERE id = $1 AND owner_id = $2 AND state->>'phase' <> 'finished'`, [id, owner]);
     if (!updated.rowCount) throw new ArenaError(404, "Practice table unavailable.");
   }
@@ -266,8 +276,11 @@ export class Practice {
         position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-4),
         options: options.map(option => "cards" in option ? { type: option.type, cards: option.cards.map(cardFace) } : option),
       };
-      response = await this.choose(timedGatewayModel(row.model!), this.gatewayKey!, BENCHMARK_RULES, observation,
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, row.id, COMPACT_TIMED_INFERENCE);
+      const model = timedGatewayModel(row.model!);
+      const turn = usesModelConversation(model) ? { previous: row.state.modelConversations?.[row.state.actor], tricks } : undefined;
+      response = await this.choose(model, this.gatewayKey!, BENCHMARK_RULES, observation,
+        AbortSignal.any([signal, AbortSignal.timeout(12_000)]), undefined, turn ? row.id + ":" + row.state.actor : row.id,
+        COMPACT_TIMED_INFERENCE, turn);
     } catch {
       // Keep the table paused for an explicit retry if the provider did not return a usable move.
     }
@@ -284,7 +297,7 @@ export class Practice {
       }
       await client.query(`INSERT INTO arena.practice_usage (claim_id, game_id, turn_version, provider_micros, charged_micros)
         VALUES ($1, $2, $3, $4, $5)`, [claim, locked.id, locked.version, providerMicros, charge]);
-      await saveMove(client, locked, playCards(locked.state, locked.state.actor, selected.cards).game, charge);
+      await saveMove(client, locked, playCards(locked.state, locked.state.actor, selected.cards).game, charge, response?.conversation);
     });
     return true;
   }
