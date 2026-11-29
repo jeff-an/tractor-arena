@@ -73,7 +73,6 @@
 }
 .model-chart-head { border-bottom: 1px solid var(--line); }
 .model-chart-head, .model-standings-head { background: var(--surface-raised); }
-.model-chart-head h2, .model-standings-head h2 { letter-spacing: -.035em; }
 .model-chart h2, .model-standings h2 { margin: 0; }
 .model-chart-head select {
   max-width: 100%;
@@ -489,7 +488,7 @@
   max-width: 22ch;
   margin-bottom: 8px;
   font-size: clamp(28px, 4.25vw, 49px);
-  letter-spacing: -.045em;
+  letter-spacing: -.035em;
   line-height: 1.05;
   text-wrap: balance;
 }
@@ -512,39 +511,83 @@
 }
 
 .tractor-hand {
-  position: relative;
   display: grid;
   grid-template-columns: repeat(4, 35px);
   flex: none;
   align-items: center;
   padding: 14px 23px 18px 18px;
-  border-radius: 12px;
+  --deal-travel: 64px;
 }
-.tractor-hand .card {
-  display: grid;
-  justify-items: start;
-  align-content: space-between;
+.tractor-card {
   width: 52px;
   height: 69px;
-  padding: 5px 7px;
-  border-radius: 6px;
-  box-shadow: -3px 4px 0 var(--card-shadow);
-  font-family: var(--mono);
-  line-height: 1;
+  perspective: 450px;
   transform: translateY(var(--card-y)) rotate(var(--card-rotation));
 }
-.tractor-hand .card:nth-child(1) { --card-y: 6px; --card-rotation: -16deg; --card-delay: 50ms; --deal-x: 64px; }
-.tractor-hand .card:nth-child(2) { --card-y: 1px; --card-rotation: -7deg; --card-delay: 130ms; --deal-x: 40px; }
-.tractor-hand .card:nth-child(3) { --card-y: 1px; --card-rotation: 4deg; --card-delay: 210ms; --deal-x: 16px; }
-.tractor-hand .card:nth-child(4) { --card-y: 5px; --card-rotation: 14deg; --card-delay: 290ms; --deal-x: -8px; }
-.tractor-hand .card span:last-child { justify-self: end; font-size: 21px; }
+.tractor-card-turn {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+}
+.tractor-card-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  border: 1px solid;
+  border-radius: 6px;
+  box-shadow: -3px 4px 0 var(--card-shadow);
+  backface-visibility: hidden;
+}
+.tractor-card-front {
+  justify-items: start;
+  align-content: space-between;
+  padding: 5px 7px;
+  border-color: #d9d4c7;
+  background: #f8f4e8;
+  color: #21372b;
+  font-family: var(--mono);
+  font-weight: 720;
+  line-height: 1;
+}
+.tractor-card-front span:last-child { justify-self: end; font-size: 21px; }
+.tractor-card-back {
+  place-items: center;
+  transform: rotateY(.5turn);
+  border-color: #6d9b81;
+  background: repeating-linear-gradient(45deg, #ffffff16 0 1px, transparent 1px 7px),
+    repeating-linear-gradient(-45deg, #ffffff16 0 1px, transparent 1px 7px) #214334;
+}
+.tractor-card-back::after {
+  content: "";
+  width: 34%;
+  aspect-ratio: 1;
+  border: 1px solid #93b49b;
+  border-radius: 2px;
+  background: #214334;
+  transform: rotate(45deg);
+}
+.tractor-card:nth-child(1) { --card-y: 6px; --card-rotation: -16deg; --card-delay: 50ms; --deal-x: 64px; }
+.tractor-card:nth-child(2) { --card-y: 1px; --card-rotation: -7deg; --card-delay: 130ms; --deal-x: 40px; }
+.tractor-card:nth-child(3) { --card-y: 1px; --card-rotation: 4deg; --card-delay: 210ms; --deal-x: 16px; }
+.tractor-card:nth-child(4) { --card-y: 5px; --card-rotation: 14deg; --card-delay: 290ms; --deal-x: -8px; }
 @media (max-width: 580px) {
-  .tractor-hand { display: none; }
+  .model-leaderboard .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  .leaderboard-hero-copy { display: contents; }
+  .model-leaderboard .hero h1 { grid-column: 1 / -1; margin-bottom: 0; }
+  .tractor-hand { grid-template-columns: repeat(4, 17px); padding: 0 13px 5px 3px; --deal-travel: 18px; }
+  .tractor-card { width: 26px; height: 35px; }
+  .tractor-card-face { border-radius: 4px; box-shadow: -1px 2px 0 var(--card-shadow); }
+  .tractor-card-front { padding: 3px; font-size: 10px; }
+  .tractor-card-front span:last-child { font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .model-leaderboard .hero::after { animation: arena-grid-light 10s ease-in-out infinite alternate; }
-  .tractor-hand .card { animation: arena-deal 640ms cubic-bezier(.16, 1, .3, 1) var(--card-delay) both; }
+  .tractor-card { animation: arena-deal 640ms cubic-bezier(.16, 1, .3, 1) var(--card-delay) both; }
+  .tractor-card-turn { transition: transform 470ms cubic-bezier(.3, .2, .25, 1) var(--card-delay); }
+  .tractor-hand.is-face-down .tractor-card-turn { transform: rotateY(.5turn); }
   .arena-story-values > div { transition: transform 500ms ease-out, opacity 500ms ease-out; }
   .arena-story-values > div:nth-child(2) { transition-delay: 80ms; }
   .arena-story-values > div:nth-child(3) { transition-delay: 160ms; }
@@ -559,7 +602,7 @@
   to { transform: translateX(23%); opacity: .8; }
 }
 @keyframes arena-deal {
-  from { opacity: 0; transform: translate(var(--deal-x), -20px) rotate(-24deg); }
+  from { opacity: 0; transform: translate(clamp(-8px, var(--deal-x), var(--deal-travel)), -18px) rotate(-24deg); }
   to { opacity: 1; transform: translateY(var(--card-y)) rotate(var(--card-rotation)); }
 }
 @keyframes rating-line-reveal {

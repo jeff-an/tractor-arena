@@ -48,10 +48,12 @@ test("browser views preserve private invitations and the old watch response", { 
       assert.equal(asset.status, 200);
       assert.ok((await asset.text()).length > 0);
     }
-    const font = await fetch(server.base + "/arena-assets/geist-latin.woff2");
-    assert.equal(font.status, 200);
-    assert.equal(font.headers.get("content-type"), "font/woff2");
-    assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString("ascii"), "wOF2");
+    for (const name of ["geist-latin.woff2", "newsreader-latin.woff2"]) {
+      const font = await fetch(server.base + "/arena-assets/" + name);
+      assert.equal(font.status, 200);
+      assert.equal(font.headers.get("content-type"), "font/woff2");
+      assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString("ascii"), "wOF2");
+    }
     await call("/arena-assets/%2e%2e%2f.env", undefined, 404);
     assert.deepEqual(await call("/v1/models/leaderboard?mode=quick"),
       { mode: "quick", rounds: 0, entries: [], history: [] });

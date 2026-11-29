@@ -603,14 +603,30 @@ function arenaStory() {
   return section;
 }
 
+function heroHand() {
+  const hand = element("div", { class: "tractor-hand", "aria-hidden": "true" },
+    ...["8", "8", "9", "9"].map(rank => element("span", { class: "tractor-card" },
+      element("span", { class: "tractor-card-turn" },
+        element("span", { class: "tractor-card-face tractor-card-back" }),
+        element("span", { class: "tractor-card-face tractor-card-front" },
+          element("span", {}, rank), element("span", {}, "♠"))))));
+  if (window.scrollY <= 16 && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    hand.classList.add("is-face-down");
+    function reveal() {
+      if (window.scrollY <= 16) return;
+      hand.classList.remove("is-face-down");
+      window.removeEventListener("scroll", reveal);
+    }
+    window.addEventListener("scroll", reveal, { passive: true });
+  }
+  return hand;
+}
+
 export async function leaderboard({ main, screen, request }) {
   screen("Leaderboard", "", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
   main.classList.add("model-leaderboard");
   const hero = main.querySelector(".hero");
-  hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children),
-    element("div", { class: "tractor-hand", "aria-hidden": "true" },
-    ...["8", "8", "9", "9"].map(rank => element("span", { class: "card" },
-      element("span", {}, rank), element("span", {}, "♠")))));
+  hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children), heroHand());
   const url = new URL(location.href);
   const requested = url.searchParams.get("mode");
   const mode = Object.hasOwn(formats, requested) ? requested : "quick";
