@@ -239,8 +239,7 @@ function frontierChart(entries, measurements, colors, metric, playUnit, lifetime
           element("span", {}, isCost ? "Median cost / " + playUnit : "Avg. time / turn")),
         notes)),
     element("div", { class: "frontier-footer" },
-      element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }),
-        "Best Elo for the " + metricName.toLowerCase()),
+      element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }), "Pareto frontier"),
       ...(isCost ? [] : [element("span", {}, "60s turn clock")]),
       element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
   function draw(nextWidth) {
