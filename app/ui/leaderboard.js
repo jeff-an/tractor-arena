@@ -350,7 +350,7 @@ function ratingChart(entries, history, colors) {
   const modelPicker = element("select", { "aria-label": "Model for rating history" },
     element("option", { value: "" }, "All models"),
     ...models.map(model => element("option", { value: model.modelId }, modelLabel(model))));
-  head.append(modelPicker);
+  head.append(element("div", { class: "model-chart-picker" }, modelPicker));
   const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history" });
   const graph = vector("svg", { "aria-hidden": "true", focusable: "false" });
   plot.append(graph);
@@ -641,7 +641,7 @@ export async function leaderboard({ main, screen, request }) {
   const content = element("div", { class: "model-rating-content" });
   const heading = element("h2", { id: "model-rating-heading" }, "Current ratings");
   const chart = element("section", { class: "model-chart panel", "aria-labelledby": "model-rating-heading" },
-    element("div", { class: "model-chart-head" }, heading, select),
+    element("div", { class: "model-chart-head" }, heading, element("div", { class: "model-chart-picker" }, select)),
     content);
   main.append(chart);
   async function load() {
