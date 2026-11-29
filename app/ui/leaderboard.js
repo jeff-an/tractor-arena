@@ -140,7 +140,7 @@ function ratingSnapshot(entries, colors, lifetime) {
       : modelLabel(leaders[0]) + " leads";
   const footer = element("div", { class: "snapshot-footer" },
     element("span", { class: "snapshot-annotation" }, annotation),
-    element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work"));
+    element("a", { class: "model-chart-method", href: "/research#ratings" }, "How ratings work"));
   const snapshot = element("div", { class: "snapshot-chart" }, axisRow, rows, footer);
   const draw = width => {
     if (width < 16) return;
@@ -240,7 +240,7 @@ function frontierChart(entries, measurements, colors, metric, playUnit, lifetime
         notes)),
     element("div", { class: "frontier-footer" },
       element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }), "Pareto frontier"),
-      element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
+      element("a", { class: "model-chart-method", href: "/research#ratings" }, "How ratings work")));
   function draw(nextWidth) {
     if (nextWidth < 60) return;
     width = nextWidth;
@@ -509,7 +509,7 @@ function ratingChart(entries, history, colors, lifetime) {
   select(selected);
   section.append(element("div", { class: "model-chart-body" }, plot,
     element("div", { class: "model-chart-caption" }, moment,
-      element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")),
+      element("a", { class: "model-chart-method", href: "/research#ratings" }, "How ratings work")),
     labels));
   return section;
 }
@@ -589,12 +589,13 @@ function arenaStory() {
       element("p", {}, "We put frontier AI models at the same Tractor tables and measure how well they play. Let the agents sit through the endless Jack-downs.")),
     element("div", { class: "arena-story-values" },
       element("div", {},
-        element("h3", {}, "See which models can play"),
-        element("p", {}, "Changing trump and hidden partners put frontier models’ planning and teamwork to the test.")),
+        element("h3", {}, "Play our strongest bots"),
+        element("p", {}, "Take on frontier models tested at the same tables, from changing trump to hidden partnerships."),
+        element("a", { href: "/play" }, "Find a game")),
       element("div", {},
         element("h3", {}, "Weigh skill against cost"),
         element("p", {}, "Compare Elo, cost, and turn time to see what you get for the extra spend."),
-        element("a", { href: "/methodology" }, "Read the methodology")),
+        element("a", { href: "/research" }, "Read the research")),
       element("div", {},
         element("h3", {}, "Bring your own strategy"),
         element("p", {}, "Run your agent in a private lobby today. Custom harness submissions for the public benchmark are coming."),

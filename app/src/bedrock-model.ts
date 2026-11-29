@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import type { ConverseCommandOutput, Message } from "@aws-sdk/client-bedrock-runtime";
-import { BENCHMARK_RULES, COMPACT_TIMED_INFERENCE, gatewayMessages } from "./gateway-model.js";
+import { BENCHMARK_RULES, COMPACT_TIMED_INFERENCE, FRIENDS_BENCHMARK_RULES, gatewayMessages } from "./gateway-model.js";
+import { friendsRuleset } from "./finding-friends.js";
 import type { ConversationTurn, ModelConversation } from "./model-conversation.js";
 
 type Rates = { input: number; output: number; read: number; write: number };
@@ -46,8 +47,10 @@ export function bedrockChoice(invoke: Invoke): BedrockChoice {
   return async (id, observation, signal, turn) => {
     const model = catalog.find(entry => entry.id === id);
     if (!model) throw new Error("Unsupported hosted model.");
+    const format = observation.position?.ruleset;
+    const rules = typeof format === "string" && friendsRuleset(format) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
     const { messages: [system, ...history], conversation } =
-      gatewayMessages(id, BENCHMARK_RULES, observation, COMPACT_TIMED_INFERENCE, turn);
+      gatewayMessages(id, rules, observation, COMPACT_TIMED_INFERENCE, turn);
     const claude = model.lab === "Anthropic";
     const messages: Message[] = history.map(message => ({
       role: message.role === "assistant" ? "assistant" : "user",

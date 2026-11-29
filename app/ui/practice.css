@@ -10,12 +10,22 @@
   letter-spacing: -.04em;
   font-variant-numeric: tabular-nums;
 }
-.plan-price small { font: 400 14px/1.25 var(--sans); color: var(--muted); }
+.plan-price small {
+  display: block;
+  margin-bottom: 5px;
+  font: 500 14px/1.4 var(--sans);
+  letter-spacing: normal;
+  color: var(--muted);
+}
+.plan-estimate { padding: 12px 14px; background: var(--wash); border-radius: 8px; }
+.plan-estimate p { margin-top: 5px; font-size: .875rem; }
+.play-sign-in { max-width: 440px; }
 
 #credits { margin-top: 22px; }
 #credits .credit-balance { display: flex; align-items: baseline; gap: 10px; color: var(--muted); }
 #credits .credit-balance strong { color: var(--ink); }
-.practice-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.practice-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.panel:has(.practice-settings) form { max-width: 760px; }
 .practice-settings select {
   width: 100%;
   min-height: 42px;
@@ -27,12 +37,15 @@
   font: inherit;
 }
 body:has(.practice-settings) main > .panel + .panel { margin-top: 22px; }
+.practice-table [hidden] { display: none; }
+.practice-table .actions:empty { display: none; }
 .practice-table .panel:first-child { overflow: hidden; }
 .practice-table .panel-body > p:empty:not(.form-message) { display: none; }
 .practice-table .panel-head { flex-wrap: wrap; gap: 10px; }
 .practice-table .panel-head .actions { margin-left: auto; }
 .practice-facts { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .practice-seats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 0; margin: 0; list-style: none; }
+.practice-seats.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .practice-seats li { min-height: 57px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .practice-seats li[aria-current] { border-color: var(--green); background: var(--wash); }
 .practice-seats li span { display: block; color: var(--muted); font-size: .875rem; }
@@ -62,7 +75,7 @@ body:has(.practice-settings) main > .panel + .panel { margin-top: 22px; }
 
 @media (max-width: 640px) {
   .plan-grid, .practice-settings { grid-template-columns: 1fr; gap: 12px; }
-  .practice-seats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .practice-seats, .practice-seats.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .practice-table .panel-head .actions { margin-left: 0; }
   .practice-trick .play > span:first-child { width: 100%; }
 }

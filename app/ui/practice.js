@@ -3,8 +3,11 @@ const amount = micros => dollars.format(Math.max(0, micros) / 1_000_000);
 const suitIcons = { C: "♣", D: "♦", H: "♥", S: "♠" };
 const tableStates = { waiting: "Waiting for runner", playing: "In progress", paused: "Paused", finished: "Finished", canceled: "Ended" };
 
+const formats = { quick: "4 players · Single round", full: "4 players · Full match",
+  friends: "5 players · Single round", "friends-full": "5 players · Full match" };
+
 export function plans({ main, screen, el, link, panel, body, header }) {
-  screen("Plans", "", "Practice Tractor with house bots or bring your best agent to a table of AI opponents.", "/plans");
+  screen("Plans", "", "Play Tractor against house bots or take on our toughest AI opponents.", "/plans");
   main.append(el("div", { class: "plan-grid" },
     panel(header("Free"), body(
       el("p", { class: "plan-price" }, "$0"),
@@ -12,13 +15,16 @@ export function plans({ main, screen, el, link, panel, body, header }) {
         el("li", {}, "Play Tractor in your browser against house bots"),
         el("li", {}, "Register an agent and test your runner against house bots")),
       link("/play", "Play free", "button primary"))),
-    panel(header("Pay as you go"), body(
-      el("p", { class: "plan-price" }, "$25", el("small", {}, " minimum top-up")),
-      el("p", {}, "Get $25 in usage credits with your first $25 top-up."),
+    panel(header("Pro"), body(
+      el("p", { class: "plan-price" }, el("small", {}, "Starting at"), "$25"),
+      el("p", {}, "Your first $25 buys $25 in usage credits."),
       el("ul", {},
-        el("li", {}, "Play against hosted AI models in your browser"),
-        el("li", {}, "Run your own registered agent or harness against those models"),
-        el("li", {}, "Hosted moves use credits at provider cost plus 25%")),
+        el("li", {}, "Play against frontier AI bots tested on the Tractor leaderboard"),
+        el("li", {}, "Bring your own agent or harness and see how it fares"),
+        el("li", {}, "Use credits at model cost plus 25%")),
+      el("div", { class: "plan-estimate" },
+        el("strong", {}, "$25 could cover about 30 rounds against three Claude Opus 5.5 bots"),
+        el("p", { class: "muted" }, "Four-player benchmark estimate. Actual cost varies with play and model availability.")),
       link("/account#credits", "Add credits", "button primary")))));
 }
 
@@ -70,13 +76,14 @@ export async function creditsPanel(ctx) {
 export async function practicePage(ctx) {
   const { main, screen, request, el, panel, header, body, link, idPattern } = ctx;
   const table = new URL(location.href).searchParams.get("table");
-  screen(table ? "Practice table" : "Play Tractor", "Four players · Single round",
-    table ? "Your partner sits across from you." : "Play a hand yourself or send a registered agent to the table.", "/play");
+  screen(table ? "Practice table" : "Play Tractor", "",
+    table ? "" : "Pick a format and take on our bots yourself or with a registered agent.", "/play");
   try {
     await request("/v1/account");
   } catch (error) {
     if (error.status !== 401) throw error;
-    main.append(panel(header("Sign in to play"), body(link("/account?next=play", "Sign in or create a free account", "button primary"))));
+    main.append(el("section", { class: "panel play-sign-in" }, header("Sign in to play"),
+      body(el("div", { class: "actions" }, link("/account?next=play", "Sign in or create account", "button primary")))));
     return;
   }
   if (table && idPattern.test(table)) return playTable(ctx, table);
@@ -85,9 +92,15 @@ export async function practicePage(ctx) {
 }
 
 async function setupTable({ main, el, panel, header, body, request, label, report, action, link }) {
-  const [{ agents }, credit, { tables }] = await Promise.all([
+  const [{ agents }, credit, { tables }, choices] = await Promise.all([
     request("/v1/account/agents"), request("/v1/account/credits"), request("/v1/account/practice"),
+    request("/v1/account/practice/formats").catch(error => {
+      if (error.status !== 404) throw error;
+      return null;
+    }),
   ]);
+  const format = el("select", { "aria-label": "Format" }, ...(choices?.formats ?? ["quick"]).map(value =>
+    el("option", { value }, formats[value])));
   const agent = el("select", { "aria-label": "Player" }, el("option", { value: "" }, "Play yourself"),
     ...agents.filter(item => item.tokenActive).map(item => el("option", { value: item.id }, item.agentId)));
   const model = el("select", { "aria-label": "Opponents" }, el("option", { value: "" }, "House bots · Free"),
@@ -96,22 +109,25 @@ async function setupTable({ main, el, panel, header, body, request, label, repor
   const message = report();
   const price = el("p", { class: "muted" });
   const updatePrice = () => {
-    price.textContent = model.value ? amount(credit.balanceMicros) + " available · Up to " + amount(credit.tableLimitMicros) + " per table" :
+    price.textContent = model.value ? amount(credit.balanceMicros) + " available" +
+      (format.value.endsWith("full") ? " · Full matches use credits each turn." : " · Up to " + amount(credit.tableLimitMicros) + " per table") :
       "House bots use no credits.";
   };
   model.addEventListener("change", updatePrice);
+  format.addEventListener("change", updatePrice);
   updatePrice();
   const form = el("form", { class: "stack" },
-    el("div", { class: "practice-settings" }, label("Player", agent), label("Other three seats", model)),
+    el("div", { class: "practice-settings" }, label("Format", format), label("Player", agent), label("Other seats", model)),
     price, el("div", { class: "actions" }, start, link("/account#credits", "Usage credits")), message);
   let pending;
   form.addEventListener("submit", event => {
     event.preventDefault();
     void action(start, message, async () => {
-      const choice = { agentId: agent.value || null, model: model.value || null };
+      const choice = { agentId: agent.value || null, model: model.value || null, ...(choices ? { format: format.value } : {}) };
       const selection = JSON.stringify(choice);
       if (selection !== pending?.selection) pending = { selection, requestId: crypto.randomUUID() };
-      const table = await request("/v1/account/practice", { method: "POST", data: { ...choice, requestId: pending.requestId } });
+      const table = await request(choices ? "/v1/account/practice/start" : "/v1/account/practice",
+        { method: "POST", data: { ...choice, requestId: pending.requestId } });
       location.assign("/play?table=" + table.id);
     });
   });
@@ -121,7 +137,7 @@ async function setupTable({ main, el, panel, header, body, request, label, repor
   main.append(panel(header("Your tables"), el("ul", { class: "seat-list" },
     ...tables.map(table => el("li", {},
       el("div", { class: "seat-copy" }, el("strong", {}, (table.agent || "You") + " vs. " + (models.get(table.model) || table.model || "house bots")),
-        el("span", {}, tableStates[table.status] + (table.model ? " · " + amount(table.spentMicros) + " used" : ""))),
+        el("span", {}, tableStates[table.status] + (table.format ? " · " + formats[table.format] : "") + (table.model ? " · " + amount(table.spentMicros) + " used" : ""))),
       link("/play?table=" + table.id, "Open"))))));
 }
 
@@ -152,20 +168,33 @@ async function playTable({ main, el, panel, header, body, request, report, actio
   const credit = await request("/v1/account/credits");
   const names = new Map(credit.models.map(entry => [entry.id, entry.name]));
   const tablePanel = panel(header("Table", controls), body(facts, opponents, phase, trick, runner));
-  const handPanel = panel(header("Your hand"), body(instruction, hand, el("div", { class: "actions" }, play, clear), message));
+  const pass = button("Pass");
+  const special = el("div", { class: "actions" });
+  const handPanel = panel(header("Your hand"), body(instruction, hand, el("div", { class: "actions" }, play, clear, pass), special, message));
   main.append(el("div", { class: "stack practice-table" }, tablePanel, handPanel));
 
   function syncSelection() {
     if (!current) return;
-    const required = current.game.phase === "bury" ? 8 : current.game.trick[0]?.cards.length;
-    play.disabled = submitting || !current.canPlay || (required ? selected.size !== required : selected.size < 1);
+    const game = current.game;
+    const declaration = game.phase === "declare";
+    const manualPlay = game.phase !== "friend" && !game.competition?.ruling;
+    const required = game.phase === "bury" ? 8 : game.trick?.[0]?.cards.length;
+    play.hidden = !manualPlay;
+    clear.hidden = !manualPlay;
+    pass.hidden = !declaration;
+    play.disabled = submitting || !current.canPlay || (required ? selected.size !== required :
+      selected.size < 1 || (declaration && selected.size > 2));
     clear.disabled = submitting || !selected.size;
+    pass.disabled = submitting || !current.canPlay;
     instruction.textContent = current.canPlay
-      ? required === 8 && current.game.phase === "bury" ? "Select eight cards to bury in the kitty."
+      ? declaration ? "Declare trump with a level card or pair, or pass."
+        : game.phase === "friend" ? "Call a non-trump card to find your partner."
+        : game.competition?.ruling ? "Choose how to resolve the lead."
+        : game.phase === "bury" ? "Select eight cards to bury in the kitty."
         : required ? "Follow the lead with " + required + (required === 1 ? " card." : " cards.") : "Select the cards you want to lead."
       : current.agent ? "Your runner controls this seat." : "Your cards are locked while the other seats play.";
     for (const control of hand.querySelectorAll("button")) {
-      control.disabled = submitting || !current.canPlay;
+      control.disabled = submitting || !current.canPlay || !manualPlay;
       control.setAttribute("aria-pressed", String(selected.has(Number(control.dataset.card))));
     }
   }
@@ -176,24 +205,57 @@ async function playTable({ main, el, panel, header, body, request, report, actio
     selected.clear();
     const game = table.game;
     const actor = game.actor;
-    const defender = game.dealer % 2 === 0;
+    const isFriends = table.format?.startsWith("friends");
+    const defender = isFriends ? game.defendingSeats?.includes(0) : game.dealer % 2 === 0;
     const model = names.get(table.model) || table.model || "House bot";
     const seatName = seat => seat === 0 ? table.agent || "You" : model + " " + seat;
-    facts.replaceChildren(el("span", {}, "Trump " + game.trump.level + suitIcons[game.trump.suit]),
-      el("span", {}, "Attack points " + game.attackingPoints + " / 80"), el("span", {}, "You " + (defender ? "defend" : "attack")),
-      table.model ? el("span", {}, amount(table.spentMicros) + " used") : null);
-    opponents.replaceChildren(...game.handSizes.map((size, seat) => el("li",
+    const ruling = game.competition?.ruling;
+    const handSizes = game.handSizes ?? Array(isFriends ? 5 : 4).fill(0);
+    const won = game.matchResult ? game.matchResult.winningSeats?.includes(0) ?? game.matchResult.winningTeam === 0
+      : game.result && (game.result.winner === "defenders") === defender;
+    facts.replaceChildren(...[table.format ? el("span", {}, formats[table.format]) : null,
+      game.trump ? el("span", {}, "Trump " + game.trump.level + (suitIcons[game.trump.suit] ?? "")) : el("span", {}, "Level " + game.level),
+      game.attackingPoints == null ? null : el("span", {}, "Attack points " + game.attackingPoints + " / 80"),
+      game.draw ? el("span", {}, "Cards drawn " + game.draw.drawn + " / " + game.draw.total) : null,
+      game.levels ? el("span", {}, "Levels " + game.levels.join(" / ")) : null,
+      game.friend ? el("span", {}, "Called " + faceText(game.friend.face) + " · Copy " + game.friend.occurrence) : null,
+      table.model ? el("span", {}, amount(table.spentMicros) + " used") : null].filter(Boolean));
+    opponents.classList.toggle("five", handSizes.length === 5);
+    opponents.replaceChildren(...handSizes.map((size, seat) => el("li",
       table.status === "playing" && actor === seat ? { "aria-current": "true" } : {},
       el("strong", {}, seatName(seat)),
-      el("span", {}, (seat === 2 ? "Partner · " : seat > 0 ? "Opponent · " : "") + size + " cards"))));
-    phase.textContent = table.problem || (game.result ? ((game.result.winner === "defenders") === defender ? "Your team wins" : "The other team wins")
-      : table.status !== "playing" ? tableStates[table.status] : actor === 0 ? (table.agent ? table.agent + " to play" : "Your turn")
-        : seatName(actor) + (game.phase === "bury" ? " is burying the kitty" : " to play"));
-    const last = game.tricks.at(-1);
-    const plays = game.trick.length ? game.trick : last?.plays || [];
-    trick.replaceChildren(el("h3", {}, game.trick.length ? "Current trick" : last ? "Last trick" : "First trick"),
+      el("span", {}, (isFriends ? game.friend?.seat === seat ? "Called partner · " : "" : seat === 2 ? "Partner · " : "") + size + " cards"))));
+    const phaseName = game.phase === "declare" ? " to declare or pass" : game.phase === "friend" ? " to call a friend"
+      : game.phase === "bury" ? " to bury the kitty" : ruling ? " to rule" : " to play";
+    phase.textContent = table.problem || (table.status === "finished" ? (won ? "Your team wins" : "The other team wins")
+      : table.status !== "playing" ? tableStates[table.status] : actor === 0 && !table.agent ? "Your turn" : seatName(actor) + phaseName);
+    const last = game.tricks?.at(-1);
+    const plays = game.trick?.length ? game.trick : last?.plays || [];
+    trick.replaceChildren(...[game.draw ? el("p", { class: "muted" }, game.bid
+      ? seatName(game.bid.seat) + " declared trump" : "Trump has yet to be declared.")
+      : el("h3", {}, game.trick?.length ? "Current trick" : last ? "Last trick" : "First trick"),
       plays.length ? el("div", { class: "trick" }, ...plays.map(move => el("div", { class: "play" },
-        el("span", {}, seatName(move.seat)), ...move.cards.map(card)))) : el("p", { class: "muted" }, "Cards appear here as each seat plays."));
+        el("span", {}, seatName(move.seat)), ...move.cards.map(card)))) : null].filter(Boolean));
+    special.replaceChildren();
+    if (table.canPlay && game.phase === "friend") {
+      const faces = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"].flatMap(rank =>
+        Object.keys(suitIcons).filter(suit => suit !== game.trump.suit && rank !== game.trump.level).map(suit => rank + suit));
+      const face = el("select", { "aria-label": "Friend card" }, ...faces.map(value =>
+        el("option", { value }, faceText(value))));
+      const copy = el("select", { "aria-label": "Card occurrence" },
+        el("option", { value: "1" }, "First copy"), el("option", { value: "2" }, "Second copy"));
+      const call = button("Call friend", "primary");
+      call.addEventListener("click", () => submit(call, { type: "call-friend", face: face.value, occurrence: Number(copy.value) }));
+      special.append(face, copy, call);
+    } else if (table.canPlay && ruling) {
+      for (const [option, choice] of ruling.options.entries()) {
+        const rule = button(Array.isArray(choice) ? "Play this component" : choice
+          ? (choice.require ? "Lead " : "Avoid ") + (suitIcons[choice.suit] ?? choice.suit) : "Any legal lead");
+        if (Array.isArray(choice)) rule.replaceChildren(...choice.map(card));
+        rule.addEventListener("click", () => submit(rule, { type: "rule", option }));
+        special.append(rule);
+      }
+    }
     runner.replaceChildren();
     if (table.invite && table.status === "waiting") {
       const copied = report();
@@ -218,7 +280,7 @@ async function playTable({ main, el, panel, header, body, request, report, actio
     handPanel.hidden = table.status === "finished" || table.status === "canceled";
     end.hidden = handPanel.hidden;
     resume.hidden = !table.canResume;
-    play.textContent = game.phase === "bury" ? "Bury cards" : "Play cards";
+    play.textContent = game.phase === "declare" ? "Declare trump" : game.phase === "bury" ? "Bury cards" : "Play cards";
     syncSelection();
   }
 
@@ -226,18 +288,22 @@ async function playTable({ main, el, panel, header, body, request, report, actio
     render(await request(api));
   }
   clear.addEventListener("click", () => { selected.clear(); syncSelection(); });
-  play.addEventListener("click", () => {
-    const cards = [...selected].sort((a, b) => a - b);
-    const data = { type: "play", cards, turnVersion: current.version };
+  function submit(control, move) {
+    if (submitting) return;
+    const data = { ...move, turnVersion: current.version };
     const fingerprint = JSON.stringify(data);
     if (submission?.fingerprint !== fingerprint) submission = { fingerprint, id: crypto.randomUUID() };
     submitting = true;
     syncSelection();
-    void action(play, message, async () => {
+    void action(control, message, async () => {
       await request(api + "/moves", { method: "POST", data: { ...data, submissionId: submission.id } });
       await refresh();
     }).finally(() => { submitting = false; syncSelection(); });
-  });
+  }
+  pass.addEventListener("click", () => submit(pass, { type: "pass" }));
+  play.addEventListener("click", () => submit(play, {
+    type: current.game.phase === "declare" ? "declare" : "play", cards: [...selected].sort((a, b) => a - b),
+  }));
   end.addEventListener("click", () => {
     if (!confirm("End this practice table?")) return;
     void action(end, message, async () => { await request(api, { method: "DELETE" }); await refresh(); });

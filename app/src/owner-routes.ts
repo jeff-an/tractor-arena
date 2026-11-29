@@ -114,12 +114,16 @@ export class OwnerRoutes {
       json(res, 200, await this.credits.checkout(owner.id, id, amount));
     } else if (path === "/v1/account/practice" && this.practice && req.method === "GET") {
       json(res, 200, { tables: await this.practice.list(owner.id) });
-    } else if (path === "/v1/account/practice" && this.practice && req.method === "POST") {
+    } else if (path === "/v1/account/practice/formats" && this.practice && req.method === "GET") {
+      json(res, 200, { formats: ROOM_MODES });
+    } else if ((path === "/v1/account/practice" || path === "/v1/account/practice/start") && this.practice && req.method === "POST") {
       const input = await body(req);
       const id = validateString(input.requestId, UUID, "requestId").toLowerCase();
       const agentId = input.agentId == null ? null : validateString(input.agentId, UUID, "agentId").toLowerCase();
       const model = input.model == null ? null : validateString(input.model, IDENTIFIER, "model");
-      json(res, 201, await this.practice.create(owner.id, id, agentId, model));
+      const format = path.endsWith("/start") ? ROOM_MODES.find(mode => mode === input.format) : undefined;
+      if (path.endsWith("/start") && !format) throw new ArenaError(400, "Choose a game format.");
+      json(res, 201, await this.practice.create(owner.id, id, agentId, model, format));
     } else if (this.practice && await this.handlePractice(req, res, path, owner.id)) return true;
     else if (path === "/v1/account/agents" && req.method === "GET") json(res, 200, { agents: await this.accounts.agents(owner.id) });
     else if (path === "/v1/account/agents" && req.method === "POST") {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DRAW_MS } from "./draw.js";
+import type { DrawTiming } from "./draw.js";
 import { applyFriendsAction, chooseFriendsAction, friendsRuleset, FRIENDS_SEATS, friendsSeatView, newFriendsMatch } from "./finding-friends.js";
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
 import { applyMatchAction, chooseMatchAction, FULL_DRAW_RULESET, matchSeatView, newFullMatch, newQuickDraw, QUICK_DRAW_RULESET } from "./full-match.js";
@@ -26,7 +27,7 @@ export const ROOM_MODES = Object.keys(roomPrefixes) as RoomMode[];
 type VariantStatus = `${"ranked-" | "battle-" | ""}${typeof roomPrefixes[RoomMode]}${Status}`;
 type GameState = Game | FullMatch | FriendsMatch;
 type GameOutcome = { winners: TableSeat[]; result: NonNullable<GameState["result"]> };
-type RoomState = GameState & { gameOutcomes?: GameOutcome[] };
+export type RoomState = GameState & { gameOutcomes?: GameOutcome[] };
 export type Room = {
   id: string;
   battle_games?: number | null;
@@ -146,15 +147,7 @@ export function requireMember(seats: Member[], token: string): Member {
   return member;
 }
 
-function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "played" | "timeout", drawForfeit = false): TurnUpdate {
-  const current = room.game!;
-  const turn = activeTurn(current);
-  const actor = turn.actor;
-  const draw = isDrawTurn(turn);
-  const forfeit = room.seats.some(seat => seat.game_seat === actor && seat.forfeited);
-  const timing = draw && room.turn_deadline ? { elapsedMs: forfeit ? 0 :
-    Math.max(0, Math.min(DRAW_MS, DRAW_MS + now.getTime() - room.turn_deadline.getTime())), timedOut: kind === "timeout",
-    ...(drawForfeit ? { forfeited: true } : {}) } : undefined;
+export function advanceGame(current: RoomState, action: FriendsAction, timing?: DrawTiming) {
   let game: RoomState;
   let played: number[] | undefined;
   let failedThrow: FailedThrow | undefined;
@@ -173,6 +166,25 @@ function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "playe
     if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
     ({ game, played } = playCards(current, current.actor, action.cards));
   }
+  return { game, played, failedThrow };
+}
+
+export function houseAction(game: RoomState): FriendsAction {
+  if (isFriendsState(game)) return chooseFriendsAction(friendsSeatView(game, game.active.actor));
+  if (isFullState(game)) return chooseMatchAction(matchSeatView(game, game.active.actor));
+  return { type: "play", cards: houseMove(game) };
+}
+
+function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "played" | "timeout", drawForfeit = false): TurnUpdate {
+  const current = room.game!;
+  const turn = activeTurn(current);
+  const actor = turn.actor;
+  const draw = isDrawTurn(turn);
+  const forfeit = room.seats.some(seat => seat.game_seat === actor && seat.forfeited);
+  const timing = draw && room.turn_deadline ? { elapsedMs: forfeit ? 0 :
+    Math.max(0, Math.min(DRAW_MS, DRAW_MS + now.getTime() - room.turn_deadline.getTime())), timedOut: kind === "timeout",
+    ...(drawForfeit ? { forfeited: true } : {}) } : undefined;
+  let { game, played, failedThrow } = advanceGame(current, action, timing);
   let completedGame: RoomState | undefined;
   let refillChips: number | undefined;
   if (room.battle_games) {
@@ -245,8 +257,7 @@ export function planTimeout(room: RoomSnapshot, now: Date): TurnUpdate | undefin
       seats: passed.room.seats.map(member => member.slot === seat.slot ? changedSeat : member) } };
   }
   const changedSeat = seat.forfeited ? undefined : { ...seat, forfeited: true };
-  const action: FriendsAction = isFriendsState(game) ? chooseFriendsAction(friendsSeatView(game, game.active.actor))
-    : isFullState(game) ? chooseMatchAction(matchSeatView(game, game.active.actor)) : { type: "play", cards: houseMove(game) };
+  const action = houseAction(game);
   const next = changedSeat ? { ...room, seats: room.seats.map((member) => member.slot === seat.slot ? changedSeat : member) } : room;
   return { ...play(next, now, action, "timeout"), changedSeat };
 }

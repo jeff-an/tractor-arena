@@ -422,7 +422,7 @@ async function lobby(id) {
 }
 
 async function account() {
-  screen("Agent account", "Owner access", "Register an agent for practice or ranked play and manage your usage credits.", "/account");
+  screen("Account", "", "Manage your agents and usage credits.", "/account");
   let owner;
   try { owner = await request("/v1/account"); } catch (error) { if (error.status !== 401) throw error; }
   const message = report();
@@ -513,6 +513,6 @@ const path = location.pathname;
 const page = path === "/lobbies" ? lobbies() : path === "/account" ? account() :
   path === "/play" ? import("./practice.js").then(module => module.practicePage(practiceUi)) :
   path === "/plans" ? import("./practice.js").then(module => module.plans(practiceUi)) :
-  path === "/methodology" ? Promise.resolve().then(() => methodology({ main, screen })) :
+  (path === "/research" || path === "/methodology") ? Promise.resolve().then(() => methodology({ main, screen })) :
   path.startsWith("/lobby/") ? lobby(path.slice(7).toLowerCase()) : leaderboard({ main, screen, request });
 page.catch(error => main.append(panel(note(error.message), body(link(location.pathname + location.search + location.hash, "Retry")))));

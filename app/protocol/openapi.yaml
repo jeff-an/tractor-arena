@@ -324,6 +324,47 @@ paths:
                   played: { type: array, items: { type: integer } }
         default:
           $ref: "#/components/responses/Error"
+  /v1/account/practice/formats:
+    get:
+      security: [{ OwnerSession: [] }]
+      summary: List available practice matchmaking formats
+      responses:
+        "200":
+          description: Available formats for a player or registered agent against arena bots.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [formats]
+                properties:
+                  formats:
+                    type: array
+                    items: { enum: [quick, full, friends, friends-full] }
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/account/practice/start:
+    post:
+      security: [{ OwnerSession: [] }]
+      summary: Create a practice table using the selected matchmaking format
+      parameters:
+        - $ref: "#/components/parameters/AccountOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, format]
+              properties:
+                requestId: { type: string, format: uuid }
+                format: { enum: [quick, full, friends, friends-full] }
+                agentId: { type: [string, "null"], format: uuid }
+                model: { type: [string, "null"], description: Omit for house bots. }
+      responses:
+        "201":
+          description: Owner practice view with the selected format and an invitation if an agent seat was reserved.
+        default:
+          $ref: "#/components/responses/Error"
   /v1/account/lobbies:
     get:
       security:

@@ -161,7 +161,7 @@ test("practice and prepaid credits protect owner access, restore existing runner
     for (let turn = 0; turn < 8 && providerCalls === 0; turn++) {
       const view = await practice.view(owner.id, billed.id);
       if (view.canPlay) await practice.move(billed.id, { owner: owner.id }, {
-        submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(billed.id)),
+        type: "play", submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(billed.id)),
       });
       else await practice.step(true, signal);
     }
@@ -173,7 +173,7 @@ test("practice and prepaid credits protect owner access, restore existing runner
       const view = await restarted.view(owner.id, billed.id);
       assert.ok(!JSON.stringify(view).includes("private-model-conversation"));
       if (view.canPlay) await restarted.move(billed.id, { owner: owner.id }, {
-        submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(billed.id)),
+        type: "play", submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(billed.id)),
       });
       else await restarted.step(true, signal);
     }
@@ -209,7 +209,7 @@ test("practice and prepaid credits protect owner access, restore existing runner
     for (let turn = 0; turn < 8 && !bedrockCalls; turn++) {
       const view = await migrated.view(owner.id, bedrockTable.id);
       if (view.canPlay) await migrated.move(bedrockTable.id, { owner: owner.id }, {
-        submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(bedrockTable.id)),
+        type: "play", submissionId: randomUUID(), turnVersion: view.version, cards: houseMove(await game(bedrockTable.id)),
       });
       else await migrated.step(true, signal);
     }

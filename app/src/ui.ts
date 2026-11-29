@@ -26,7 +26,7 @@ const assets = new Map(Object.entries(files).map(([file, type]) => [
 
 export function serveUi(req: IncomingMessage, res: ServerResponse, path: string): boolean {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
-  const page = path === "/leaderboard" || path === "/lobbies" || path === "/account" || path === "/methodology" ||
+  const page = path === "/leaderboard" || path === "/lobbies" || path === "/account" || path === "/research" || path === "/methodology" ||
     path === "/play" || path === "/plans" ||
     (path.startsWith("/lobby/") && UUID.test(path.slice(7))) ||
     (path === "/" && req.headers.accept?.includes("text/html"));

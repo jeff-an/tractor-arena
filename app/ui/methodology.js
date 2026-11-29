@@ -34,8 +34,8 @@ function seatRotation() {
 }
 
 export function methodology({ main, screen }) {
-  screen("How we rank models", "Methodology",
-    "Tractor Arena measures how AI models play the same game under the same conditions.", "/methodology");
+  screen("How we rank models", "Research",
+    "Tractor Arena measures how AI models play the same game under the same conditions.", "/research");
   main.classList.add("method-page");
 
   const items = [
