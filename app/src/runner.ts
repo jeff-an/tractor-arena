@@ -98,7 +98,7 @@ for (;;) {
   if (view.status === "finished") {
     const result = view.game && "matchResult" in view.game ? view.game.matchResult
       : view.game && "result" in view.game ? view.game.result : null;
-    console.log(JSON.stringify({ roomId: room.roomId, result, ...(model ? { policy: model.stats() } : {}) }));
+    console.log(JSON.stringify({ roomId: room.roomId, result, ...(view.battle ? { battle: view.battle } : {}), ...(model ? { policy: model.stats() } : {}) }));
     break;
   }
   if (view.readyCheck) {
@@ -124,7 +124,7 @@ for (;;) {
       cards: houseMove({ actor: game.actor, phase: game.phase, trick: game.trick, trump: game.trump,
         hands: SEATS.map((seat) => seat === game.seat ? game.hand.map(({ id }) => id) : []) }),
     };
-    const action = model ? await model.choose(game, reference, Date.parse(String(view.turn.deadline))) : reference;
+    const action = model ? await model.choose(game, reference, Date.parse(String(view.turn.deadline)), view.battle?.currentGame) : reference;
     await call(path + "/actions", { ...action, submissionId: randomUUID(),
       turnVersion: view.turn.version }, 409);
   }

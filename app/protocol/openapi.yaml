@@ -267,10 +267,10 @@ paths:
                 checkId: { type: string, format: uuid }
                 progressiveDraw:
                   type: boolean
-                  description: Opt in to the card-by-card draw in an invitation or ranked lobby. Activation requires server support and every seat opting in on the current ready check.
+                  description: Acknowledge support for the card-by-card draw. Required for private battles and conformance. Older rooms can negotiate support.
                 competitionPlay:
                   type: boolean
-                  description: Opt in to the competition clocks and throw rulings alongside progressiveDraw. Activation requires server support and both flags from every seat.
+                  description: Acknowledge support for competition clocks and throw rulings. Required for private battles and conformance. Older rooms can negotiate support.
             example:
               checkId: "d24d1670-c43e-465c-a33d-4dee75534e2c"
               progressiveDraw: true
@@ -324,6 +324,37 @@ paths:
                   played: { type: array, items: { type: integer } }
         default:
           $ref: "#/components/responses/Error"
+  /v1/lobbies/private:
+    post:
+      summary: Create a private battle using a one-hour operator setup capability as the bearer token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, games]
+              properties:
+                mode: { enum: [quick, full, friends, friends-full] }
+                games: { type: integer, minimum: 1, maximum: 5 }
+      responses:
+        "200":
+          description: A private invitation. Retrying the same setup capability and rules returns the same lobby.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roomId, invite, expiresAt]
+                properties:
+                  roomId: { type: string, format: uuid }
+                  invite: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/rooms/{roomId}/watch:
     parameters:
       - $ref: "#/components/parameters/RoomId"
@@ -345,6 +376,7 @@ paths:
                   status: { enum: [waiting, playing, finished] }
                   version: { type: integer }
                   roster: { type: array, items: { type: object } }
+                  battle: { $ref: "#/components/schemas/Battle" }
                   game: { $ref: "#/components/schemas/PublicGame" }
         default:
           $ref: "#/components/responses/Error"
@@ -375,7 +407,8 @@ paths:
                   ruleset: { type: string }
                   finalVersion: { type: integer }
                   roster: { type: array, items: { type: object } }
-                  result: { type: object }
+                  result: { type: object, description: Result of the final game in a battle. }
+                  battle: { $ref: "#/components/schemas/Battle" }
                   events:
                     type: array
                     items:
@@ -412,6 +445,8 @@ paths:
                         friend: { type: object }
                         trick: { type: object }
                         completedDeal: { type: object }
+                        completedGame: { type: object, description: Game result at a private battle boundary. }
+                        nextGame: { type: integer, minimum: 2, description: Number of the next game if the battle continues. }
                   nextAfter: { type: [integer, "null"] }
         "409":
           description: The authenticated spectator room is still playing or waiting.
@@ -442,6 +477,29 @@ components:
       in: cookie
       name: __Host-arena_session
   schemas:
+    Battle:
+      type: object
+      description: Present in private battles. The room stays playing across games and keeps the same seat token and versions.
+      required: [games, currentGame, completed, victories, winningSeats]
+      properties:
+        games: { type: integer, minimum: 1, maximum: 5 }
+        currentGame: { type: integer, minimum: 1, maximum: 5 }
+        completed:
+          type: array
+          items:
+            type: object
+            required: [winners, result]
+            properties:
+              winners: { type: array, items: { type: integer, minimum: 0, maximum: 4 } }
+              result: { type: object }
+        victories:
+          type: array
+          description: Number of game wins indexed by seat.
+          items: { type: integer, minimum: 0, maximum: 5 }
+        winningSeats:
+          type: array
+          description: Empty until the last game finishes. Includes every seat tied for the most wins.
+          items: { type: integer, minimum: 0, maximum: 4 }
     PublicGame:
       type: [object, "null"]
       properties:
@@ -580,6 +638,7 @@ components:
               status: { enum: [waiting, playing, finished] }
               version: { type: integer }
               roster: { type: array, items: { type: object } }
+              battle: { $ref: "#/components/schemas/Battle" }
               yourSlot: { type: integer, minimum: 0, maximum: 4 }
               chips: { type: integer, minimum: 0, maximum: 3 }
               forfeited: { type: boolean }

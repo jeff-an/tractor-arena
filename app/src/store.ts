@@ -1,12 +1,10 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { authenticatedAgent } from "./accounts.js";
-import { capabilityForMode, capabilityFromToken, capabilityOf, roomToken } from "./capabilities.js";
+import { capabilityForMode, capabilityFromToken, capabilityOf, requireBattleSetup, roomToken } from "./capabilities.js";
 import type { RoomCapability } from "./capabilities.js";
 import { transaction } from "./db.js";
-import { deal, randomSource, shuffled } from "./game.js";
-import { newFriendsMatch } from "./finding-friends.js";
-import { newFullMatch, newQuickDraw } from "./full-match.js";
+import { randomSource, shuffled } from "./game.js";
 import { replayEvents, spectatorGame } from "./replay.js";
 import type { MatchEvent } from "./replay.js";
 import { roomDates } from "./redis-cache.js";
@@ -15,8 +13,8 @@ import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-
 import { clock, closeLobby, event, lockLobbyIp, requireSeatCapacity, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, canExtendTurn, drawClock, gameSeatView, hashToken, initialChips, isRanked, modeOf, planAction, planTimeout,
-  PLAYING_STATUSES, READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, turnMs, turnReceipt, WAITING_STATUSES,
+  activeTurn, after, ArenaError, battleView, canExtendTurn, drawClock, gameSeatView, hashToken, initialChips, isBattle, isRanked, modeOf, planAction, planTimeout,
+  PLAYING_STATUSES, READY_MS, requireMember, requireRoom, roomStatus, startGame, statusFor, tableSeats, turnMs, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
 import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
 import { decisionRecords } from "./training.js";
@@ -79,6 +77,23 @@ export class ArenaStore {
     await this.pool.query("INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status) VALUES ($1, $2, $3, $4)",
       [id, hashToken(invite), expiresAt, statusFor(mode, "waiting")]);
     return { roomId: id, invite, expiresAt };
+  }
+
+  async createBattle(setup: string, mode: RoomMode, games: number) {
+    const id = requireBattleSetup(this.key, setup);
+    await this.requireLobby();
+    const invite = roomToken(this.key, "invite", "battle", id);
+    return transaction(this.pool, async (client) => {
+      await client.query(`
+        INSERT INTO arena.rooms (id, invite_hash, invite_expires_at, status, battle_games)
+        VALUES ($1, $2, clock_timestamp() + interval '7 days', $3, $4) ON CONFLICT (id) DO NOTHING
+      `, [id, hashToken(invite), statusFor(mode, "waiting", false, true), games]);
+      const room = await roomForUpdate(client, id);
+      if (!isBattle(room) || modeOf(room) !== mode || room.battle_games !== games) {
+        throw new ArenaError(409, "This setup link has already been used with different rules.");
+      }
+      return { roomId: id, invite, expiresAt: room.invite_expires_at };
+    });
   }
 
   async revokeInvite(id: string): Promise<boolean> {
@@ -181,6 +196,9 @@ export class ArenaStore {
           room.ready_id !== checkId || !room.ready_deadline || room.ready_deadline <= now) {
         throw new ArenaError(409, "The ready check is inactive.");
       }
+      if (isBattle(room) && (!drawCapable || !competitionCapable)) {
+        throw new ArenaError(409, "This battle requires progressive draw and competition rules.");
+      }
       if (seat.ready_id === checkId) return;
       if (competitionCapable && drawCapable) {
         await client.query("UPDATE arena.seats SET ready_id = $3, draw_ready_id = $3, competition_ready_id = $3 WHERE room_id = $1 AND slot = $2",
@@ -196,15 +214,13 @@ export class ArenaStore {
         await client.query("UPDATE arena.rooms SET version = version + 1 WHERE id = $1", [id]);
         return;
       }
-      const progressive = process.env.ARENA_PROGRESSIVE_DRAW === "1" && drawCapable &&
+      const progressive = isBattle(room) || process.env.ARENA_PROGRESSIVE_DRAW === "1" && drawCapable &&
         seats.every(member => member.slot === seat.slot || member.draw_ready_id === checkId);
-      const competition = process.env.ARENA_COMPETITION_PLAY === "1" && progressive && competitionCapable &&
+      const competition = isBattle(room) || process.env.ARENA_COMPETITION_PLAY === "1" && progressive && competitionCapable &&
         seats.every(member => member.slot === seat.slot || member.competition_ready_id === checkId);
-      const game = mode === "quick" ? progressive ? newQuickDraw(undefined, competition) : deal()
-        : mode === "full" ? newFullMatch(undefined, progressive, competition)
-          : newFriendsMatch(mode === "friends-full", undefined, progressive, competition);
+      const game = startGame(mode, progressive, competition);
       const deadline = after(now, turnMs(game));
-      const status = statusFor(mode, "playing", isRanked(room));
+      const status = statusFor(mode, "playing", isRanked(room), isBattle(room));
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
       for (const [index, member] of assignment.entries()) {
         await client.query("UPDATE arena.seats SET game_seat = $3 WHERE room_id = $1 AND slot = $2",
@@ -276,7 +292,7 @@ export class ArenaStore {
     const member = requireMember(room.seats, token);
     const active = room.game && activeTurn(room.game);
     return {
-      roomId: room.id, status: roomStatus(room), version: room.version,
+      roomId: room.id, status: roomStatus(room), version: room.version, ...battleView(room),
       roster: roster(room.seats, room.ready_id),
       yourSlot: member.slot, chips: member.chips, forfeited: member.forfeited,
       readyCheck: room.ready_id ? { id: room.ready_id, expiresAt: room.ready_deadline, acknowledged: member.ready_id === room.ready_id } : null,
@@ -304,13 +320,13 @@ export class ArenaStore {
     const kind = this.requireWatchToken(id, token);
     const room = await this.snapshot(id);
     if (capabilityOf(room) !== kind) throw new ArenaError(404, "Room unavailable.");
-    return { roomId: id, status: roomStatus(room), version: room.version, roster: roster(room.seats, room.ready_id),
+    return { roomId: id, status: roomStatus(room), version: room.version, ...battleView(room), roster: roster(room.seats, room.ready_id),
       game: room.game ? { ...spectatorGame(room.game), ...drawClock(room.game, room.turn_deadline) } : null };
   }
 
   private lobbyView(room: RoomSnapshot) {
     const { id, version, ready_id, ready_deadline, turn_deadline, seats, game } = room;
-    return { roomId: id, version, status: roomStatus(room), mode: modeOf(room), ranked: isRanked(room),
+    return { roomId: id, version, status: roomStatus(room), ...battleView(room), mode: modeOf(room), ranked: isRanked(room),
       capacity: tableSeats(modeOf(room)).length, readyDeadline: ready_deadline, turnDeadline: turn_deadline,
       roster: roster(seats, ready_id), game: game ? { ...spectatorGame(game), ...drawClock(game, turn_deadline) } : null };
   }
@@ -360,7 +376,7 @@ export class ArenaStore {
     ]);
     const events = replayEvents(base?.rows[0]?.state ?? null, page.rows.slice(0, limit));
     return { schemaVersion: 1, roomId: id, ruleset: room.game.ruleset, finalVersion: room.version,
-      roster: roster(room.seats, null), result: room.game.result, events,
+      roster: roster(room.seats, null), result: room.game.result, ...battleView(room), events,
       nextAfter: page.rows.length > limit ? events.at(-1)!.version : null };
   }
 
@@ -419,7 +435,7 @@ export class ArenaStore {
     const records = await this.pool.query(`
       SELECT version, recorded_at, kind, payload FROM arena.match_events WHERE room_id = $1 ORDER BY version
     `, [id]);
-    return { schemaVersion: 1, roomId: id, ruleset: room.game?.ruleset, result: room.game?.result, events: records.rows };
+    return { schemaVersion: 1, roomId: id, ruleset: room.game?.ruleset, result: room.game?.result, ...battleView(room), events: records.rows };
   }
 
   async *exportDecisions(id: string) {

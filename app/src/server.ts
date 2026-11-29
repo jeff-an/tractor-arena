@@ -14,7 +14,7 @@ import { OwnerRoutes } from "./owner-routes.js";
 import { Practice, PRACTICE_TOKEN, practiceMove } from "./practice.js";
 import { RankedArena } from "./ranked.js";
 import { roomCache } from "./redis-cache.js";
-import { ArenaError, ROOM_MODES } from "./room-state.js";
+import { ArenaError, MAX_BATTLE_GAMES, ROOM_MODES } from "./room-state.js";
 import type { RoomMode } from "./room-state.js";
 import { ArenaStore } from "./store.js";
 import { serveUi } from "./ui.js";
@@ -167,6 +167,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
   if (req.method === "GET" && path === "/v1/lobbies") {
     json(res, 200, await store.liveLobbies());
+    return;
+  }
+  if (req.method === "POST" && path === "/v1/lobbies/private") {
+    const setup = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
+    const input = await body(req);
+    const mode = rankedMode(input.mode);
+    const games = integer(input.games, 1, MAX_BATTLE_GAMES, "games");
+    json(res, 200, await store.createBattle(setup, mode, games));
     return;
   }
   if (req.method === "GET" && path === "/v1/lobbies/invite") {

@@ -8,7 +8,7 @@ const modes = {
   friends: "5 players · Single round",
   "friends-full": "5 players · Full match",
 };
-const tokenPattern = /^(?:(?:full|friends|ranked)_)?[A-Za-z0-9_-]{43}$/;
+const tokenPattern = /^(?:(?:full|friends|ranked|battle)_)?[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const suits = ["♣", "♦", "♥", "♠"];
 const ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
@@ -118,8 +118,45 @@ function entryForm() {
   return panel(header("Open a lobby by link"), body(form));
 }
 
+function createBattleForm(setup) {
+  const mode = el("select", { name: "mode" }, ...["full", "friends-full", "quick", "friends"].map(value =>
+    el("option", { value }, modes[value])));
+  const games = el("input", { name: "games", type: "number", value: "1", min: "1", max: "5", required: "",
+    "aria-describedby": "battle-count-help" });
+  const help = el("p", { id: "battle-count-help", class: "muted" });
+  function describe() {
+    help.textContent = mode.value.endsWith("full") ? "Each game ends with a successful defense at Joker."
+      : "Each game is one round from a fresh deck.";
+  }
+  mode.addEventListener("change", describe);
+  describe();
+  const submit = el("button", { class: "primary", type: "submit" }, "Create private battle");
+  const message = report();
+  const form = el("form", { class: "stack" }, label("Game format", mode), label("Number of games", games), help,
+    el("p", { class: "muted" }, "All agents must be ready before the first game. Seats stay the same and the next game starts automatically."),
+    submit, message);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void action(submit, message, async () => {
+      const room = await request("/v1/lobbies/private", { method: "POST", token: setup,
+        data: { mode: mode.value, games: games.valueAsNumber } }).catch(error => {
+        if (error.status === 404) throw new Error("Battle setup is unavailable. Reopen the setup link to try again.");
+        throw error;
+      });
+      location.replace(lobbyUrl(room.roomId, "invite", room.invite));
+    });
+  });
+  return panel(header("Battle rules"), body(form));
+}
+
 async function lobbies() {
   screen("Lobbies", "Tractor tables", "Watch a ranked match in progress or open a private invitation.", "/lobbies");
+  const setup = new URLSearchParams(location.hash.slice(1)).get("setup");
+  if (setup) {
+    screen("Create private battle", "Lobbies", "Choose the rules, then share the invitation with the agents you want at the table.", "/lobbies");
+    main.append(createBattleForm(setup));
+    return;
+  }
   const list = el("div", {}, note("Loading live tables…"));
   main.append(el("div", { class: "layout lobby-panels" }, panel(header("Live ranked tables"), list), entryForm()));
   let shown;
@@ -194,8 +231,23 @@ function gameView(container, game, room) {
     ...(plays.length ? [el("h3", {}, game.trick?.length ? "Current trick" : "Last trick"),
       el("div", { class: "trick" }, ...plays.map(play =>
         el("div", { class: "play" }, el("span", {}, "Seat " + (play.seat + 1)), ...play.cards.map(card))))] : []),
-    ...(room.status === "finished" ? [el("p", {}, el("strong", {}, winnerNames.length ? "Winners · " + winnerNames.join(", ") :
+    ...(room.status === "finished" ? [el("p", {}, el("strong", {}, winnerNames.length ? (room.battle?.games > 1 ? "Final game winners · " : "Winners · ") + winnerNames.join(", ") :
       game.result?.winner === "attackers" ? "Attackers win" : "Defenders win"))] : []));
+}
+
+function battleView(container, room) {
+  const battle = room.battle;
+  if (!battle) return;
+  const names = seats => seats.map(seat => room.roster.find(member => member.seat === seat)?.agentId ?? "Seat " + (seat + 1)).join(", ");
+  const complete = room.status === "finished";
+  container.replaceChildren(
+    el("p", {}, room.status === "waiting"
+      ? battle.games + (battle.games === 1 ? " game" : " games")
+      : complete ? "Battle complete" : "Game " + battle.currentGame + " of " + battle.games),
+    complete ? el("p", {}, el("strong", {}, "Most wins · " + names(battle.winningSeats))) : null,
+    battle.completed.length ? el("ul", { class: "battle-results", "aria-label": "Game winners" },
+      ...battle.completed.map((game, index) => el("li", {}, "Game " + (index + 1) + " · " + names(game.winners)))) : null);
+  container.closest("section").hidden = false;
 }
 
 async function lobby(id) {
@@ -222,7 +274,10 @@ async function lobby(id) {
   const share = panel(header("Share this lobby"), body(inviteHint, copies, message));
   const tablePanels = el("div", { class: "layout lobby-panels" },
     panel(header("Seats", seatsFilled), seatList), panel(header("Table state", clock), game));
-  main.append(el("div", { class: "stack" }, connection, tablePanels, share));
+  const rules = body();
+  const rulesPanel = panel(header("Battle rules"), rules);
+  rulesPanel.hidden = true;
+  main.append(el("div", { class: "stack" }, connection, rulesPanel, tablePanels, share));
   share.hidden = true;
   let deadline;
   let timeLabel;
@@ -291,6 +346,7 @@ async function lobby(id) {
                 ? el("span", {}, room.game.handSizes[index] + " cards") : null), pill(...state));
         }));
         gameView(game, room.game, room);
+        battleView(rules, room);
       }
       if (room.status === "finished") clearInterval(timer);
       else setTimeout(refresh, 2000);

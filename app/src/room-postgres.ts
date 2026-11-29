@@ -49,10 +49,13 @@ export async function saveReceipt(client: pg.PoolClient, id: string, receipt: St
 }
 
 export async function saveTurn(client: pg.PoolClient, update: TurnUpdate, at?: string): Promise<void> {
-  const { room, changedSeat, kind, payload } = update;
+  const { room, changedSeat, refillChips, kind, payload } = update;
   if (changedSeat) {
     await client.query("UPDATE arena.seats SET chips = $3, forfeited = $4 WHERE room_id = $1 AND slot = $2",
       [room.id, changedSeat.slot, changedSeat.chips, changedSeat.forfeited]);
+  }
+  if (refillChips !== undefined) {
+    await client.query("UPDATE arena.seats SET chips = $2 WHERE room_id = $1", [room.id, refillChips]);
   }
   if (kind === "extended") {
     await client.query("UPDATE arena.rooms SET extended = true, version = $2, turn_deadline = $3 WHERE id = $1",

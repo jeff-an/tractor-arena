@@ -1,6 +1,6 @@
 import type { FriendsAction } from "./finding-friends.js";
 import type { MatchEvent } from "./replay.js";
-import { activeTurn, canExtendTurn, drawClock, gameSeatView, initialChips, isDrawTurn, isRanked, modeOf } from "./room-state.js";
+import { activeTurn, battleView, canExtendTurn, drawClock, gameSeatView, initialChips, isDrawTurn, isRanked, modeOf } from "./room-state.js";
 import type { RoomSnapshot } from "./room-state.js";
 
 type Phase = ReturnType<typeof activeTurn>["phase"];
@@ -39,7 +39,8 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
         throw new Error("The match archive is missing its start state.");
       }
       yield { kind: "match", schemaVersion: 1, roomId: room.id, ruleset: game.ruleset, ranked: isRanked(room),
-        firstVersion: event.version, finalVersion: room.version, seats } as const;
+        firstVersion: event.version, finalVersion: room.version, seats,
+        ...(room.battle_games ? { games: room.battle_games } : {}) } as const;
     } else {
       if (event.version !== lastVersion + 1 || event.kind === "started" || !game || game.result) {
         throw new Error("The match archive is out of order.");
@@ -53,7 +54,7 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
       const action = recordedAction(event, phase);
       const wasForfeited = forfeited.has(actor);
       yield { kind: "decision", version: event.version, recordedAt: event.recorded_at,
-        seat: actor, source: event.kind === "timeout" ? "house" : "agent",
+        seat: actor, ...(room.battle_games ? { gameNumber: (game.gameOutcomes?.length ?? 0) + 1 } : {}), source: event.kind === "timeout" ? "house" : "agent",
         observation: { version: lastVersion, game: { ...gameSeatView(game, actor), ...drawClock(game, deadline ? new Date(deadline) : null) },
           chips: available, forfeited: wasForfeited,
           turn: !wasForfeited && deadline ? { version: lastVersion, deadline, type: phase,
@@ -67,6 +68,11 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
         game = event.payload.state;
         if (!game) throw new Error("The match archive is missing a game snapshot.");
       }
+      if (event.payload.completedGame) {
+        yield { kind: "game-result", version: event.version, gameNumber: game?.gameOutcomes?.length,
+          result: event.payload.completedGame.result } as const;
+        for (const { seat } of seats) chips.set(seat, initialChips(modeOf(room)));
+      }
       if (event.kind === "timeout" && ((!draw && !ruling) || event.payload.drawTiming?.forfeited)) forfeited.add(actor);
     }
     extended = event.kind === "extended";
@@ -75,6 +81,6 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
   }
 
   if (lastVersion !== room.version || !game?.result) throw new Error("The match archive ended before its final result.");
-  yield { kind: "result", version: lastVersion, result: room.game.result,
+  yield { kind: "result", version: lastVersion, result: room.game.result, ...battleView(room),
     forfeitedSeats: seats.filter(({ seat }) => forfeited.has(seat)).map(({ seat }) => seat) } as const;
 }

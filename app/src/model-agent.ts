@@ -174,7 +174,7 @@ export class ModelAgent {
       inputTokens: this.inputTokens, cachedInputTokens: this.cachedInputTokens };
   }
 
-  async choose(view: View, reference: FriendsAction, deadline: number): Promise<FriendsAction> {
+  async choose(view: View, reference: FriendsAction, deadline: number, gameNumber = 1): Promise<FriendsAction> {
     const options = modelOptions(view, reference);
     if (options.length === 1) {
       this.forcedMoves++;
@@ -190,7 +190,7 @@ export class ModelAgent {
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);
         const rules = isFriendsView(view) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
-        const round = [view.ruleset, "deal" in view ? view.deal : 1, view.seat].join(":");
+        const round = [gameNumber, view.ruleset, "deal" in view ? view.deal : 1, view.seat].join(":");
         const turn = usesModelConversation(this.model) ? {
           previous: this.memory?.round === round ? this.memory.conversation : undefined, tricks,
         } : undefined;

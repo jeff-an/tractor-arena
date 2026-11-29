@@ -4,14 +4,14 @@ import { ArenaError, hashToken, planAction, planTimeout, requireMember, turnRece
 import type { Action, Receipt, RoomSnapshot, TurnUpdate } from "./room-state.js";
 import type { StoredReceipt } from "./room-postgres.js";
 
-const modeKey = "arena:maintenance:v1:mode";
+const modeKey = (mode?: Pick<Mode, "battle">) => mode?.battle ? "arena:maintenance:v2:mode" : "arena:maintenance:v1:mode";
 const roomKey = (epoch: string, id: string) => `arena:maintenance:v1:${epoch}:${id}`;
 const receiptField = ({ slot, submission_id }: Pick<StoredReceipt, "slot" | "submission_id">) => `receipt:${slot}:${submission_id}`;
 const eventField = (version: number) => `event:${version}`;
 const runtimeTimeout = 350;
 const operatorTimeout = 3000;
 
-export type Mode = { epoch: string; phase: "pending" | "active" | "frozen"; rooms: string[] };
+export type Mode = { epoch: string; phase: "pending" | "active" | "frozen"; rooms: string[]; battle?: true };
 export type JournalFrame = { update: TurnUpdate; receipt?: StoredReceipt; recordedAt: string };
 
 const changeMode = `
@@ -45,12 +45,14 @@ export class MaintenanceJournal {
   constructor(private readonly redis: RoomCache) {}
 
   async mode(): Promise<Mode | null> {
-    const value = await this.redis.command<string | null>(["GET", modeKey], runtimeTimeout);
+    const [legacy, battle] = await this.redis.command<[string | null, string | null]>(
+      ["MGET", modeKey(), modeKey({ battle: true })], runtimeTimeout);
+    const value = battle ?? legacy;
     return value ? JSON.parse(value) as Mode : null;
   }
 
   async transition(previous: Mode | null, next: Mode): Promise<void> {
-    const changed = await this.redis.command<number>(["EVAL", changeMode, "1", modeKey,
+    const changed = await this.redis.command<number>(["EVAL", changeMode, "1", modeKey(next),
       previous ? JSON.stringify(previous) : "", JSON.stringify(next)], operatorTimeout);
     if (changed !== 1) throw new Error("The Redis maintenance mode changed. Recheck before retrying.");
   }
@@ -83,7 +85,7 @@ export class MaintenanceJournal {
     const { state: _, ...payload } = update.payload;
     const frame: JournalFrame = { update: { ...update, payload }, receipt, recordedAt: now.toISOString() };
     const room = update.room;
-    const applied = await this.redis.command<number>(["EVAL", append, "2", modeKey, roomKey(mode.epoch, room.id),
+    const applied = await this.redis.command<number>(["EVAL", append, "2", modeKey(mode), roomKey(mode.epoch, room.id),
       JSON.stringify(mode), String(room.version - 1), update.kind, ...this.snapshotFields(room),
       eventField(room.version), JSON.stringify(frame), ...(receipt ? [receiptField(receipt), JSON.stringify(receipt)] : [])], runtimeTimeout);
     return applied === 1;
@@ -151,7 +153,7 @@ export class MaintenanceJournal {
   }
 
   async remove(mode: Mode): Promise<void> {
-    const keys = [modeKey, ...mode.rooms.map((id) => roomKey(mode.epoch, id))];
+    const keys = [modeKey(mode), ...mode.rooms.map((id) => roomKey(mode.epoch, id))];
     const removed = await this.redis.command<number>(["EVAL", removeMode, String(keys.length), ...keys,
       JSON.stringify(mode)], operatorTimeout);
     if (removed !== 1) throw new Error("The Redis maintenance mode changed. Recheck before retrying.");

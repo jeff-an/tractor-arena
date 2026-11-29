@@ -6,7 +6,7 @@ import { MaintenanceJournal } from "./maintenance-journal.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import { snapshotColumns } from "./room-postgres.js";
 import type { RoomSnapshot } from "./room-state.js";
-import { PLAYING_STATUSES } from "./room-state.js";
+import { isBattle, PLAYING_STATUSES } from "./room-state.js";
 
 type Fence = { epoch: string | null; last_replayed_epoch: string | null };
 const operatorLock = "hashtextextended('arena.match_maintenance.operator', 0)";
@@ -50,7 +50,9 @@ export class MatchMaintenance {
         }
         const { rows } = await client.query<RoomSnapshot>(`SELECT ${snapshotColumns} FROM arena.rooms r
           WHERE r.status = ANY($1::text[]) ORDER BY r.id`, [PLAYING_STATUSES]);
-        const mode: Mode = { epoch: randomUUID(), phase: "pending", rooms: rows.map(({ id }) => id) };
+        // Keep older runtimes from applying incompatible timeouts to battle rooms in Redis.
+        const mode: Mode = { epoch: randomUUID(), phase: "pending", rooms: rows.map(({ id }) => id),
+          ...(rows.some(isBattle) ? { battle: true } : {}) };
         await this.journal.transition(null, mode);
         for (const room of rows) {
           const { rows: receipts } = await client.query<StoredReceipt>(

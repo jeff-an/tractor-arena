@@ -13,6 +13,7 @@ export type MatchEvent = {
   kind: EventKind;
   payload: {
     state?: Game;
+    completedGame?: Game;
     action?: "declare" | "pass" | "play" | "call-friend" | "rule";
     requested?: number[];
     played?: number[];
@@ -58,7 +59,10 @@ export function replayEvents(previous: Game | null, rows: MatchEvent[]) {
     const after = payload.state ?? before;
     previous = after;
     if (!after || (!before && kind !== "started")) throw new Error("Replay is missing a game snapshot.");
-    const base = { version, recordedAt: recorded_at, kind, position: position(after) };
+    const completedGame = payload.completedGame?.result ?? (after.gameOutcomes ? after.result : null);
+    const base = { version, recordedAt: recorded_at, kind, position: position(after),
+      ...(completedGame ? { completedGame } : {}),
+      ...(payload.completedGame && after.gameOutcomes ? { nextGame: after.gameOutcomes.length + 1 } : {}) };
     if (kind === "started") return base;
 
     const turn = activeTurn(before!);
@@ -84,9 +88,10 @@ export function replayEvents(previous: Game | null, rows: MatchEvent[]) {
     // Only the cards that actually reached the trick are public, including when a throw was reduced.
     const cards = payload.played;
     const plays: Play<TableSeat>[] = [...turn.trick, { seat: actor, cards }];
-    const result = completedDeal(before!, after);
-    const nextTurn = activeTurn(after);
-    const recorded = (!result || after.result) && "tricks" in nextTurn ? nextTurn.tricks.at(-1) : undefined;
+    const finished = payload.completedGame ?? after;
+    const result = completedDeal(before!, finished);
+    const nextTurn = activeTurn(finished);
+    const recorded = (!result || finished.result) && "tricks" in nextTurn ? nextTurn.tricks.at(-1) : undefined;
     const trick = plays.length !== turn.hands.length ? undefined : recorded ? { winner: recorded.winner, points: recorded.points }
       : { winner: trickWinner(plays, turn.trump), points: plays.flatMap((play) => play.cards).reduce((sum, card) => sum + cardPoints(card), 0) };
     return { ...base, actor, action: "play", cards, trick, completedDeal: result,
