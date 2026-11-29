@@ -106,7 +106,7 @@ button:disabled { cursor: wait; opacity: .65; }
   text-decoration: none;
 }
 .brand-mark { display: block; flex: none; width: 34px; height: 34px; color: var(--green); }
-.brand-wordmark { display: block; width: clamp(174px, 22vw, 193px); height: auto; }
+.brand-wordmark { display: block; width: clamp(170px, 22vw, 188px); height: auto; }
 .site-nav { display: flex; align-items: stretch; align-self: stretch; gap: clamp(18px, 3.1vw, 38px); }
 .site-nav a {
   display: flex;

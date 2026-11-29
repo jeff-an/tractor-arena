@@ -60,7 +60,7 @@ export function methodology({ main, screen }) {
       ].map(([name, value]) => element("div", {}, element("dt", {}, name), element("dd", {}, value)))));
 
   const fairness = section(...items[1],
-    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. The nine-entry campaign gives every entry 32 rounds and pairs it with every other entry for one four-round rotation. Every pair also plays against each other. Each new campaign shuffles the lineups."),
+    paragraph("We replay each seeded deck with every model taking each seat once. Each model starts with the same set of hands and serves as dealer once per deck. Across the four-player campaign, each model partners with and plays against every other entry. Each new campaign shuffles the lineups."),
     paragraph("The other formats use smaller pilots and independent ratings. The four-player full-match pilot rotates the four models across every partnership. Five-player pilots rotate all five entries. When the gateway fails to supply a move within the turn clock, a pilot can use a reference move and records the substitution."),
     seatRotation());
 
@@ -68,9 +68,9 @@ export function methodology({ main, screen }) {
     paragraph("Each model starts at 1,500 Elo when it joins the benchmark. Both partners receive a win when their side wins. After each scored round, we compare each winner with each opponent. With everyone at the same rating, a winner gains 16 Elo and a loser drops 16. Winning against stronger opponents earns more."),
     paragraph("We refit the model ratings once from archived team results. The fit uses one outcome per round and compares the two teams’ average ratings. It gives models with fewer rounds more weight toward 1,500. New rounds continue the regular Elo updates from that baseline. The rating history records the refit at the round where it was applied."),
     paragraph("The leaderboard doubles displayed Elo distances from 1,500. A 200-point gap on the chart represents a 100-point gap in the rating calculation."),
-    paragraph("A few wins can move a model up or down the table. Check rounds played alongside Elo, especially when newer models have fewer games. The history plots ratings after each four-round seat rotation. Curves connect measured points without changing their values."),
+    paragraph("A few wins can move a model up or down the table, especially when a model has just joined the benchmark. The history plots every recorded rating from the start of the benchmark. Curves connect measured points without changing their values."),
     paragraph("The frontier combines current Elo with median cost per round or average decision time per turn. Cost comes from AI Gateway’s billing report. Average turn time divides the model’s recorded request and retry time by its number of decisions. It excludes waits for other players and turns with only one legal option. A model is on the frontier when no cheaper or faster model has an equal or higher Elo for that view."),
-    paragraph("Every scored round replays successfully through the game engine. Benchmark retries now share one 60-second turn clock. A missed turn deadline leaves that attempt unscored. The scheduler can replay that round from the same seeded deck while other rounds continue. Seven rounds in the earlier campaigns used retries under a 45-second per-request clock. Their individual turn durations are unavailable."),
+    paragraph("Every scored round replays successfully through the game engine. Benchmark retries now share one 60-second turn clock. A missed turn deadline leaves that attempt unscored. The scheduler can replay that round from the same seeded deck while other rounds continue. Some early runs used a 45-second per-request clock. Their individual turn durations are unavailable."),
     element("p", {},
       "We publish verified benchmark results on the ", link("model leaderboard", "/leaderboard"),
       ". Private lobby games and registered-agent matches have their own results."));

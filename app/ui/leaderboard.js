@@ -1,14 +1,13 @@
 const formats = {
-  quick: "4 players · Single round",
+  quick: "4 players",
   full: "4 players · Full match",
-  friends: "5 players · Single round",
+  friends: "5 players",
   "friends-full": "5 players · Full match",
 };
 const columns = [
   ["rank", "Rank", true],
   ["name", "Model", true],
   ["rating", "Rating", false],
-  ["matches", "Rounds", false],
   ["winRate", "Win rate", false],
 ];
 const integer = new Intl.NumberFormat();
@@ -31,6 +30,49 @@ function vector(tag, attributes = {}, content) {
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
   if (content !== undefined) node.textContent = content;
   return node;
+}
+
+function plotPosition(graph, event) {
+  const matrix = graph.getScreenCTM();
+  return matrix && new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+}
+
+function revealOnScroll(target) {
+  if (!("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return () => {};
+  }
+  const reveal = () => {
+    target.classList.remove("awaiting-reveal");
+    observer.disconnect();
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting) reveal();
+  }, { threshold: 0.2 });
+  target.classList.add("awaiting-reveal");
+  observer.observe(target);
+  return reveal;
+}
+
+function crosshair() {
+  const vertical = vector("line", { class: "model-chart-cursor" });
+  const horizontal = vector("line", { class: "model-chart-cursor" });
+  const group = vector("g", { class: "chart-crosshair", visibility: "hidden" });
+  group.append(vertical, horizontal);
+  return {
+    group,
+    move({ x, y }, frame) {
+      for (const [line, coordinates] of [
+        [vertical, { x1: x, x2: x, y1: frame.top, y2: frame.bottom }],
+        [horizontal, { x1: frame.left, x2: frame.right, y1: y, y2: y }],
+      ]) {
+        for (const [name, value] of Object.entries(coordinates)) line.setAttribute(name, value);
+      }
+      group.setAttribute("visibility", "visible");
+    },
+    hide() {
+      group.setAttribute("visibility", "hidden");
+    },
+  };
 }
 
 function seriesClass(index) {
@@ -131,7 +173,7 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
   const points = entries.flatMap(model => {
     const measured = measurements.get(model.modelId);
     const x = isCost ? measured?.medianCost : measured?.averageTurnSeconds;
-    return Number.isFinite(x) && x >= 0 ? [{ ...model, x, samples: isCost ? measured.sampleRounds : measured.measuredTurns }] : [];
+    return Number.isFinite(x) && x >= 0 ? [{ ...model, x }] : [];
   }).sort((a, b) => a.x - b.x || b.rating - a.rating);
   let best = -Infinity;
   const frontier = points.filter(point => {
@@ -141,9 +183,6 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
   });
   const frontierIds = new Set(frontier.map(model => model.modelId));
   const byRank = [...points].sort((a, b) => a.rank - b.rank);
-  const minSamples = Math.min(...points.map(model => model.samples));
-  const maxSamples = Math.max(...points.map(model => model.samples));
-  const sampleCopy = minSamples === maxSamples ? String(minSamples) : minSamples + "–" + maxSamples;
   const usingLog = isCost && points.every(point => point.x > 0);
   const position = usingLog ? value => Math.log10(value) : value => value;
   const xValues = points.map(point => position(point.x));
@@ -158,8 +197,10 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
   const graph = vector("svg", { "aria-hidden": "true", focusable: "false" });
   const plot = element("div", { class: "frontier-plot" }, graph);
   const notes = element("div", { class: "frontier-notes" });
+  const guides = crosshair();
   let selected;
   let width = 0;
+  let frame;
   const controls = new Map();
   for (const model of byRank) {
     const control = element("button", { type: "button", "aria-pressed": "false",
@@ -194,7 +235,6 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
     element("div", { class: "frontier-footer" },
       element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }),
         "Best Elo for the " + metricName.toLowerCase()),
-      element("span", {}, sampleCopy + (isCost ? " measured " + playUnit + "s per model" : " measured decisions per model")),
       ...(isCost ? [] : [element("span", {}, "60s turn clock")]),
       element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
   function draw(nextWidth) {
@@ -202,7 +242,8 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
     width = nextWidth;
     const height = (width < 500 ? 260 : 285) + Math.max(0, points.length - 6) * 14;
     graph.setAttribute("viewBox", "0 0 " + width + " " + height);
-    const frame = { left: width < 360 ? 35 : 49, right: width - 14, top: 20, bottom: height - 44 };
+    frame = { left: width < 360 ? 51 : 60, right: width - 14, top: 20, bottom: height - 44 };
+    guides.hide();
     const x = value => frame.left + (position(value) - xRange[0]) / (xRange[1] - xRange[0]) * (frame.right - frame.left);
     const y = rating => frame.bottom - (rating - yAxis.bottom) / (yAxis.top - yAxis.bottom) * (frame.bottom - frame.top);
     const grid = vector("g");
@@ -219,9 +260,10 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
       grid.append(vector("text", { x: column, y: frame.bottom + 16,
         "text-anchor": column > frame.right - 18 ? "end" : "middle" }, unit(tick)));
     }
-    grid.append(vector("text", { x: frame.left, y: 11, class: "frontier-axis-label" }, "Elo"),
+    grid.append(vector("text", { transform: "translate(11 " + (frame.top + frame.bottom) / 2 + ") rotate(-90)",
+      "text-anchor": "middle", class: "frontier-axis-label" }, "Elo"),
       vector("text", { x: (frame.left + frame.right) / 2, y: height - 6, "text-anchor": "middle",
-        class: "frontier-axis-label" }, isCost ? "Median gateway cost per model per " + playUnit : "Average decision time per turn"));
+        class: "frontier-axis-label" }, isCost ? "Median cost per " + playUnit : "Average decision time per turn"));
     const path = vector("polyline", { class: "frontier-trace",
       points: frontier.map(model => x(model.x) + "," + y(model.rating)).join(" ") });
     const marked = vector("g");
@@ -255,8 +297,19 @@ function frontierChart(entries, measurements, colors, metric, playUnit) {
         vector("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 4, class: "frontier-label-bg" }),
         vector("text", { x: box.x + 5, y: box.y + 13, class: "frontier-label" }, text));
     }
-    graph.replaceChildren(grid, path, marked, annotations);
+    graph.replaceChildren(grid, path, guides.group, marked, annotations);
   }
+  graph.addEventListener("pointermove", event => {
+    if (!frame || event.pointerType === "touch") return;
+    const position = plotPosition(graph, event);
+    if (!position || position.x < frame.left || position.x > frame.right ||
+        position.y < frame.top || position.y > frame.bottom) {
+      guides.hide();
+      return;
+    }
+    guides.move(position, frame);
+  });
+  graph.addEventListener("pointerleave", guides.hide);
   const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width));
   observer.observe(plot);
   return region;
@@ -281,20 +334,30 @@ function smoothTrace(points) {
   }).join("");
 }
 
-function ratingChart(entries, history, colors, mode, playUnit) {
-  const ordered = history.filter(point => mode !== "quick" || point.round % 4 === 0 || point.round === history.at(-1)?.round)
-    .sort((a, b) => a.round - b.round);
+function ratingChart(entries, history, colors) {
+  const ordered = [...history].sort((a, b) => a.round - b.round);
   const samples = ordered.filter(point => entries.some(model => ratingAt(point, model.modelId) !== undefined));
   const models = entries.filter(model => samples.some(point => ratingAt(point, model.modelId) !== undefined));
-  if (!samples.length) return element("div", { class: "model-chart-state" }, "Rating history is unavailable.");
+  const head = element("div", { class: "model-chart-head" },
+    element("h2", { id: "model-history-heading" }, "Ratings over time"));
+  const section = element("section",
+    { class: "model-chart model-history panel", id: "history", "aria-labelledby": "model-history-heading" }, head);
+  if (!samples.length) {
+    section.append(element("div", { class: "model-chart-state" }, "Rating history is unavailable."));
+    return section;
+  }
 
-  const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history by " + playUnit });
+  const modelPicker = element("select", { "aria-label": "Model for rating history" },
+    element("option", { value: "" }, "All models"),
+    ...models.map(model => element("option", { value: model.modelId }, modelLabel(model))));
+  head.append(modelPicker);
+  const plot = element("div", { class: "model-chart-plot", "aria-label": "Rating history" });
   const graph = vector("svg", { "aria-hidden": "true", focusable: "false" });
   plot.append(graph);
   const moment = element("span", { class: "model-chart-moment" });
-  const labels = element("div", { class: "model-chart-series", role: "group", "aria-label": "Model ratings" });
-  const cursor = vector("g");
-  const series = vector("g");
+  const labels = element("dl", { class: "model-history-legend", "aria-label": "Model ratings" });
+  const cursor = vector("g", { class: "model-history-cursor" });
+  const series = vector("g", { class: "model-history-lines" });
   const axes = vector("g");
   graph.append(axes, series, cursor);
   const values = models.flatMap(model => samples
@@ -302,45 +365,51 @@ function ratingChart(entries, history, colors, mode, playUnit) {
   const { bottom, top, ticks } = axis(values);
   const firstRound = samples[0].round;
   const lastRound = samples.at(-1).round;
-  const controls = new Map();
-  let selected = samples.length - 1;
-  let highlight;
+  const readouts = new Map();
+  const latest = samples.length - 1;
+  let selected = latest;
   let frame;
 
   for (const model of models) {
-    const value = element("strong", { class: "model-chart-value" });
-    const control = element("button", { type: "button", class: "model-chart-key " + seriesClass(colors.get(model.modelId)),
-      "aria-pressed": "false", title: "Highlight " + modelLabel(model) },
-    element("span", { class: "model-series-line", "aria-hidden": "true" }), element("span", {}, modelLabel(model)), value);
-    control.addEventListener("click", () => {
-      highlight = highlight === model.modelId ? undefined : model.modelId;
-      renderSeries();
-      select(selected);
-    });
-    controls.set(model.modelId, { control, value });
-    labels.append(control);
+    const value = element("dd", { class: "model-chart-value" });
+    const row = element("div", { class: "model-history-reading " + seriesClass(colors.get(model.modelId)) },
+      element("dt", {}, element("span", { class: "model-series-line", "aria-hidden": "true" }),
+        element("span", {}, modelLabel(model))), value);
+    readouts.set(model.modelId, { row, value });
+    labels.append(row);
   }
 
+  const resetReveal = revealOnScroll(plot);
+  const finishDraw = () => {
+    resetReveal();
+    plot.classList.add("skip-reveal");
+  };
+  modelPicker.addEventListener("change", () => {
+    finishDraw();
+    renderSeries();
+    select(selected);
+  });
   const x = round => firstRound === lastRound ? (frame.left + frame.right) / 2
     : frame.left + (round - firstRound) / (lastRound - firstRound) * (frame.right - frame.left);
   const y = rating => frame.bottom - (rating - bottom) / (top - bottom) * (frame.bottom - frame.top);
 
   function select(index) {
-    selected = Math.max(0, Math.min(samples.length - 1, index));
+    selected = Math.max(0, Math.min(latest, index));
     const point = samples[selected];
-    const period = point.round === 0 ? "Starting ratings" : "After " + playUnit + " " + integer.format(point.round);
+    const period = selected === latest ? "Latest ratings" : selected === 0 ? "Starting ratings" : "Historical ratings";
     moment.textContent = period;
     const summary = [];
+    const highlight = modelPicker.value;
     for (const model of models) {
-      const { control, value } = controls.get(model.modelId);
+      const { row, value } = readouts.get(model.modelId);
+      row.hidden = Boolean(highlight && highlight !== model.modelId);
+      if (row.hidden) continue;
       const rating = ratingAt(point, model.modelId);
-      const formatted = rating === undefined ? "—" : ratingNumber.format(rating);
-      control.setAttribute("aria-pressed", String(highlight === model.modelId));
-      value.textContent = formatted;
-      summary.push(modelLabel(model) + " " + formatted);
+      value.textContent = rating === undefined ? "—" : ratingNumber.format(rating);
+      summary.push(modelLabel(model) + " " + (rating === undefined ? "unrated" : value.textContent));
     }
-    if (samples.length > 1) {
-      plot.setAttribute("aria-valuenow", point.round);
+    if (latest > 0) {
+      plot.setAttribute("aria-valuenow", (point.round - firstRound) / (lastRound - firstRound) * 100);
       plot.setAttribute("aria-valuetext", period + ". " + summary.join(", "));
     } else {
       plot.setAttribute("aria-label", period + ". " + summary.join(", "));
@@ -360,6 +429,7 @@ function ratingChart(entries, history, colors, mode, playUnit) {
 
   function renderSeries() {
     if (!frame) return;
+    const highlight = modelPicker.value;
     const stack = highlight ? [...models.filter(model => model.modelId !== highlight),
       models.find(model => model.modelId === highlight)] : models;
     series.replaceChildren(...stack.map(model => {
@@ -380,7 +450,7 @@ function ratingChart(entries, history, colors, mode, playUnit) {
 
   function draw(width, height) {
     if (width < 100 || height < 100) return;
-    frame = { top: 14, right: width - 16, bottom: height - 30, left: 47 };
+    frame = { top: 14, right: width - 12, bottom: height - 30, left: 56 };
     graph.setAttribute("viewBox", "0 0 " + width + " " + height);
     const rows = ticks.flatMap(tick => {
       const level = y(tick);
@@ -389,39 +459,44 @@ function ratingChart(entries, history, colors, mode, playUnit) {
         vector("line", { x1: frame.left, x2: frame.right, y1: level, y2: level, class: "model-chart-grid" }),
       ];
     });
-    const slots = Math.min(samples.length, width < 490 ? 4 : 7);
-    const indices = Array.from({ length: slots }, (_, i) => slots === 1 ? 0
-      : Math.round(i * (samples.length - 1) / (slots - 1)));
-    axes.replaceChildren(...rows, ...indices.map(index => {
-      const round = samples[index].round;
-      return vector("text", { x: x(round), y: frame.bottom + 21, "text-anchor": "middle" }, integer.format(round));
-    }));
+    const periods = latest ? [[frame.left, "start", "Beginning"], [frame.right, "end", "Latest"]]
+      : [[x(firstRound), "middle", "Latest"]];
+    axes.replaceChildren(...rows,
+      vector("text", { transform: "translate(11 " + (frame.top + frame.bottom) / 2 + ") rotate(-90)",
+        "text-anchor": "middle", class: "model-history-axis" }, "Elo"),
+      ...periods.map(([position, anchor, label]) =>
+        vector("text", { x: position, y: frame.bottom + 21, "text-anchor": anchor }, label)));
     renderSeries();
     select(selected);
   }
 
   function selectAtPointer(event) {
     if (!frame) return;
-    const position = event.clientX - plot.getBoundingClientRect().left;
-    const fraction = (position - frame.left) / (frame.right - frame.left);
+    const position = plotPosition(graph, event);
+    if (!position) return;
+    const fraction = (position.x - frame.left) / (frame.right - frame.left);
     const round = firstRound + fraction * (lastRound - firstRound);
     const nearest = samples.reduce((index, point, current) =>
       Math.abs(point.round - round) < Math.abs(samples[index].round - round) ? current : index, 0);
     if (nearest !== selected) select(nearest);
   }
 
-  if (samples.length > 1) {
+  if (latest > 0) {
     plot.setAttribute("role", "slider");
     plot.setAttribute("tabindex", "0");
-    plot.setAttribute("aria-valuemin", firstRound);
-    plot.setAttribute("aria-valuemax", lastRound);
+    plot.setAttribute("aria-valuemin", "0");
+    plot.setAttribute("aria-valuemax", "100");
     plot.addEventListener("pointermove", event => {
       if (event.pointerType !== "touch") selectAtPointer(event);
     });
-    plot.addEventListener("pointerdown", selectAtPointer);
+    plot.addEventListener("pointerdown", event => {
+      finishDraw();
+      selectAtPointer(event);
+    });
+    plot.addEventListener("focus", finishDraw);
     plot.addEventListener("keydown", event => {
       const navigation = { ArrowLeft: selected - 1, ArrowDown: selected - 1, ArrowRight: selected + 1,
-        ArrowUp: selected + 1, Home: 0, End: samples.length - 1 };
+        ArrowUp: selected + 1, Home: 0, End: latest };
       if (!Object.hasOwn(navigation, event.key)) return;
       event.preventDefault();
       select(navigation[event.key]);
@@ -432,12 +507,14 @@ function ratingChart(entries, history, colors, mode, playUnit) {
   const observer = new ResizeObserver(([entry]) => draw(entry.contentRect.width, entry.contentRect.height));
   observer.observe(plot);
   select(selected);
-  return element("div", { class: "model-chart-body" }, plot, element("div", { class: "model-chart-caption" },
-    element("span", {}, mode === "quick" ? "After every four rounds" : "After each " + playUnit), moment), labels,
-  element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work"));
+  section.append(element("div", { class: "model-chart-body" }, plot,
+    element("div", { class: "model-chart-caption" }, moment,
+      element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")),
+    labels));
+  return section;
 }
 
-function standings(entries, colors, playUnit) {
+function standings(entries, colors) {
   const search = element("input", { type: "search", placeholder: "Search models", "aria-label": "Search models",
     autocomplete: "off" });
   const results = element("div", { class: "model-sr-only", role: "status" });
@@ -448,8 +525,7 @@ function standings(entries, colors, playUnit) {
   const rate = model => model.matches ? model.wins / model.matches : 0;
 
   const table = element("table", { class: "model-table", "aria-label": "Standings" },
-    element("thead", {}, element("tr", {}, ...columns.map(([key, label, ascending]) => {
-      const title = key === "matches" && playUnit === "match" ? "Matches" : label;
+    element("thead", {}, element("tr", {}, ...columns.map(([key, title, ascending]) => {
       const control = element("button", { type: "button" }, title);
       const head = element("th", { scope: "col", class: (key === "rank" || key === "name") ? "" : "num" }, control);
       control.addEventListener("click", () => {
@@ -493,10 +569,9 @@ function standings(entries, colors, playUnit) {
           element("small", { "data-effort": model.effort ?? "" },
             model.lab + (model.effort ? " · " + effortLabel(model.effort) : "")))),
       element("td", { class: "num model-rating" }, ratingNumber.format(model.rating)),
-      element("td", { class: "num" }, integer.format(model.matches)),
       element("td", { class: "num" }, percentage.format(rate(model))))));
     if (!found.length) rows.append(element("tr", {},
-      element("td", { colspan: "5", class: "model-table-empty" }, element("p", {}, "No models match your search."), reset)));
+      element("td", { colspan: columns.length, class: "model-table-empty" }, element("p", {}, "No models match your search."), reset)));
   }
   search.addEventListener("input", fill);
   fill();
@@ -507,11 +582,33 @@ function standings(entries, colors, playUnit) {
     results, table);
 }
 
+function arenaStory() {
+  const section = element("section", { class: "arena-story", "aria-labelledby": "arena-story-heading" },
+    element("div", { class: "arena-story-intro" },
+      element("h2", { id: "arena-story-heading" }, "Find better Tractor strategies."),
+      element("p", {}, "Let the agents suffer through the endless Jack-downs.")),
+    element("div", { class: "arena-story-values" },
+      element("div", {},
+        element("h3", {}, "See which models can play"),
+        element("p", {}, "Changing trump and hidden partners put frontier models’ planning and teamwork to the test.")),
+      element("div", {},
+        element("h3", {}, "Weigh skill against cost"),
+        element("p", {}, "Compare Elo, cost, and turn time to see what you get for the extra spend."),
+        element("a", { href: "/methodology" }, "Read the methodology")),
+      element("div", {},
+        element("h3", {}, "Bring your own strategy"),
+        element("p", {}, "Run your agent in a private lobby today. Custom harness submissions for the public benchmark are coming."),
+        element("a", { href: "/lobbies" }, "Explore private lobbies"))));
+  revealOnScroll(section);
+  return section;
+}
+
 export async function leaderboard({ main, screen, request }) {
   screen("Leaderboard", "", "Frontier models compete at Tractor, the Chinese trick-taking game.", "/leaderboard");
   main.classList.add("model-leaderboard");
   const hero = main.querySelector(".hero");
-  hero.append(element("div", {}, ...hero.children), element("div", { class: "tractor-hand", "aria-hidden": "true" },
+  hero.append(element("div", { class: "leaderboard-hero-copy" }, ...hero.children),
+    element("div", { class: "tractor-hand", "aria-hidden": "true" },
     ...["8", "8", "9", "9"].map(rank => element("span", { class: "card" },
       element("span", {}, rank), element("span", {}, "♠")))));
   const url = new URL(location.href);
@@ -580,15 +677,12 @@ export async function leaderboard({ main, screen, request }) {
         }
         if (pilot?.fallbackTurns) heading.title = integer.format(pilot.fallbackTurns) + " of " +
           integer.format(pilot.decisions) + " decisions used a reference move after a gateway failure";
-        main.append(standings(entries, colors, playUnit), element("section",
-          { class: "model-chart model-history panel", id: "history", "aria-labelledby": "model-history-heading" },
-          element("div", { class: "model-chart-head" }, element("h2", { id: "model-history-heading" }, "Ratings over time")),
-          ratingChart(entries, history, colors, mode, playUnit)));
+        main.append(standings(entries, colors), arenaStory(), ratingChart(entries, history, colors));
       } else {
         content.replaceChildren(element("div", { class: "model-chart-state" },
           element("strong", {}, "No benchmark " + playUnit + "s yet"),
           element("p", {}, "Ratings appear once a benchmark for this format is published."),
-          mode !== "quick" ? element("a", { href: "/leaderboard" }, "View 4-player single rounds") : ""));
+          mode !== "quick" ? element("a", { href: "/leaderboard" }, "View 4-player standings") : ""));
       }
     } catch {
       const retry = element("button", { type: "button" }, "Retry");
