@@ -326,6 +326,8 @@ paths:
           $ref: "#/components/responses/Error"
   /v1/lobbies/private:
     post:
+      security:
+        - BattleSetupToken: []
       summary: Create a private battle using a one-hour operator setup capability as the bearer token
       requestBody:
         required: true
@@ -465,6 +467,10 @@ components:
               username: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$' }
               password: { type: string, minLength: 15, maxLength: 128, format: password }
   securitySchemes:
+    BattleSetupToken:
+      type: http
+      scheme: bearer
+      description: One-hour operator capability to create one private battle.
     SeatToken:
       type: http
       scheme: bearer
