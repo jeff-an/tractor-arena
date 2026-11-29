@@ -19,6 +19,8 @@ export const VARIANT_BENCHMARK_VERSION = "tractor-model-quick-v3";
 export const BENCHMARK_REASONING_EFFORT = "low";
 export const GATEWAY_COMPLETION_LIMIT = 2_048;
 export const TIMED_INFERENCE = "timed-v1";
+export const COMPACT_TIMED_INFERENCE = "timed-v2";
+type TimedInference = typeof TIMED_INFERENCE | typeof COMPACT_TIMED_INFERENCE;
 type ReasoningEffort = "minimal" | "low" | "high";
 type BenchmarkModel = { id: string; name: string; lab: string; gatewayId?: string; effort?: ReasoningEffort };
 
@@ -88,11 +90,15 @@ export function gatewayCompletionLimit(model: string, timed: boolean) {
   return model === "anthropic/claude-fable-5.2-fast" ? 1_024 : 1_536;
 }
 
-export function gatewaySystemPrompt(rules: string, timed: boolean) {
+function gatewaySystemPrompt(rules: string, timed: boolean, compactDraw: boolean) {
+  const drawGuide = compactDraw
+    ? "Each draw row starts with seat, total cards drawn, and elapsed milliseconds. Three fields means pass. " +
+      "A fourth field of card IDs means declare. A fourth field of \"timeout\" means the clock expired. "
+    : "Public draw rows list seat, number of drawn cards, elapsed milliseconds, action, shown cards, and timeout. ";
   return timed ? rules + "\nEach option is legal. On a live turn, choose immediately from the provided options. " +
     "Return only a JSON object with the zero-based option index. No explanation. " +
     "During the draw, pass or declare a single level card. A matching pair can overcall a single or reinforce it. " +
-    "Public draw rows list seat, number of drawn cards, elapsed milliseconds, action, shown cards, and timeout. " +
+    drawGuide +
     "A lead may throw multiple components of one effective suit. A failed throw exposes returned cards, incurs a penalty, " +
     "and can require a referee choice. A rule option selects that choice. Follow with exposed cards when required. " +
     "At Jack, an attacking win with a qualifying trump-suit Jack on the final trick resets the defense to Two."
@@ -100,28 +106,39 @@ export function gatewaySystemPrompt(rules: string, timed: boolean) {
 }
 
 type Position = { [field: string]: unknown;
-  drawDecisions?: DrawDecision[]; draw?: { decisions?: DrawDecision[] } };
+  drawDecisions?: DrawDecision[]; draw?: { [field: string]: unknown; decisions?: DrawDecision[] } };
 type Observation = Position & { options: unknown[]; position?: Position };
 
-export function serializeObservation(input: Observation): string {
+export function serializeObservation(input: Observation, compactDraw = false): string {
   const { position, ...rest } = input;
   const { drawDecisions, draw, ...current } = position ?? rest;
   const { decisions, ...progress } = draw ?? {};
   const history = decisions ?? drawDecisions;
   if (!history) return JSON.stringify(input);
   // Keep the append-only public history ahead of the changing position and private hand.
-  const drawHistory = { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
+  const drawHistory = compactDraw ? history.map(({ seat, drawn, elapsedMs, action, cards, timedOut }) => {
+    if (action === "declare") return [seat, drawn, elapsedMs, cards ?? []];
+    if (timedOut) return [seat, drawn, elapsedMs, "timeout"];
+    return [seat, drawn, elapsedMs];
+  }) : { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
     rows: history.map(({ seat, drawn, elapsedMs, action, cards, timedOut }) => [seat, drawn, elapsedMs, action, cards ?? [], Boolean(timedOut)]) };
   const compact = { ...current, ...(draw ? { draw: progress } : {}) };
   return JSON.stringify({ drawHistory, ...(position ? { position: compact, ...rest } : compact) });
 }
 
+export function gatewayPrompt(model: string, rules: string, observation: Observation, inference?: TimedInference) {
+  const compactDraw = inference === COMPACT_TIMED_INFERENCE && model.startsWith("google/gemini-4-");
+  return { system: gatewaySystemPrompt(rules, Boolean(inference), compactDraw),
+    content: serializeObservation(observation, compactDraw) };
+}
+
 export async function gatewayChoice(
   model: string, key: string, rules: string, position: Observation, signal: AbortSignal,
-  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string, timed = false,
+  effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT, session?: string, inference?: TimedInference,
 ): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number;
   inputTokens?: number; cachedInputTokens?: number }> {
-  const system = gatewaySystemPrompt(rules, timed);
+  const { system, content } = gatewayPrompt(model, rules, position, inference);
+  const timed = Boolean(inference);
   const gemini = model.startsWith("google/gemini-4-");
   const requestedEffort = timed && model === "google/gemini-4-carbon" && effort === "low" ? "minimal" : effort;
   const affinity = createHash("sha256")
@@ -131,7 +148,7 @@ export async function gatewayChoice(
     headers: { authorization: "Bearer " + key, "content-type": "application/json", "x-session-affinity": "tractor-" + affinity },
     body: JSON.stringify({
       model,
-      messages: [{ role: "system", content: system }, { role: "user", content: serializeObservation(position) }],
+      messages: [{ role: "system", content: system }, { role: "user", content }],
       providerOptions: { gateway: { caching: "auto", ...(gemini ? { order: ["vertex", "google"] } : {}) } },
       ...(timed ? { reasoning: { effort: requestedEffort } } : { reasoning_effort: effort }),
       max_completion_tokens: gatewayCompletionLimit(model, timed),

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { BENCHMARK_RULES, FRIENDS_BENCHMARK_RULES, gatewayChoice, gatewayCompletionLimit, gatewaySystemPrompt,
-  serializeObservation, timedGatewayModel, TIMED_INFERENCE, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { BENCHMARK_RULES, COMPACT_TIMED_INFERENCE, FRIENDS_BENCHMARK_RULES, gatewayChoice, gatewayCompletionLimit, gatewayPrompt,
+  timedGatewayModel, TIMED_INFERENCE, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_FRONTIER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
   pilotSchedule, pilotTurn, replayPilotAction, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
@@ -20,6 +20,7 @@ if (existsSync(output)) throw new Error("Benchmark output already exists.");
 const mode = format as PilotMode;
 const protocol = friendsProtocol ?? PILOT_PROTOCOLS[mode];
 const checkpoint = output + ".partial";
+const compactCheckpointProtocol = protocol + ":compact-gemini-draw";
 type Usage = Record<string, { requests: number; input: number; cached: number }>;
 type Latency = Record<string, { decisions: number; onTime: number; deadline: number; invalid: number; maxMs: number }>;
 const saved = existsSync(checkpoint) ? JSON.parse(readFileSync(checkpoint, "utf8")) as {
@@ -30,7 +31,8 @@ const schedule = pilotSchedule(mode, seed, Number(countText), protocol);
 const parallelism = Number(process.env.ARENA_PILOT_PARALLELISM ?? schedule.length);
 if (!Number.isSafeInteger(parallelism) || parallelism < 1) throw new Error("Set pilot parallelism to a positive integer.");
 const catalogue = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model]));
-if (saved && (saved.record.protocol !== protocol || saved.record.matches.length !== schedule.length)) {
+if (saved && (saved.record.protocol !== (saved.record.compactGeminiDraw ? compactCheckpointProtocol : protocol) ||
+    saved.record.matches.length !== schedule.length)) {
   throw new Error("The partial run uses a different mode or match count.");
 }
 const key = process.env.ARENA_MODEL_API_KEY_FILE ? readFileSync(process.env.ARENA_MODEL_API_KEY_FILE, "utf8").trim()
@@ -39,11 +41,12 @@ const limit = Number(process.env.ARENA_BENCHMARK_COST_LIMIT);
 if (!key || !Number.isFinite(limit) || limit <= 0) throw new Error("Set the gateway key and an explicit pilot spend limit.");
 
 const competition = saved ? Boolean(saved.record.competition) : mode === "quick" || process.env.ARENA_COMPETITION_PLAY !== "0";
-const record: PilotRecord = saved?.record ?? { protocol, seed, ...(competition ? { competition: true } : {}),
-  inference: TIMED_INFERENCE,
+const record: PilotRecord = saved ? { ...saved.record, protocol } : { protocol, seed, ...(competition ? { competition: true } : {}),
+  inference: TIMED_INFERENCE, compactGeminiDraw: true,
   matches: schedule.map(({ models }) => ({ picks: [], measurements: models.map(() => ({ cost: 0, ms: 0, turns: 0 })),
     ...(competition ? { turnDurationsMs: [] } : {}) })) };
-const timed = record.inference === TIMED_INFERENCE;
+const inference = record.compactGeminiDraw ? COMPACT_TIMED_INFERENCE : record.inference;
+const timed = Boolean(inference);
 let cost = saved?.cost ?? 0;
 let unmetered = (saved?.unmetered ?? 0) + (saved?.pending ?? 0);
 let pending = 0;
@@ -77,7 +80,10 @@ try {
 }
 
 function save() {
-  writeFileSync(checkpoint + ".next", JSON.stringify({ record, cost, unmetered, pending, usage, latency }), { mode: 0o600 });
+  // An older runner rejects this checkpoint. Completed archives retain the original scoring protocol.
+  const partial = record.compactGeminiDraw ? { ...record, protocol: compactCheckpointProtocol } : record;
+  writeFileSync(checkpoint + ".next", JSON.stringify({ record: partial, cost, unmetered, pending, usage, latency }),
+    { mode: 0o600 });
   renameSync(checkpoint + ".next", checkpoint);
 }
 
@@ -104,7 +110,8 @@ async function runMatch(index: number) {
       const baseModel = model.gatewayId ?? model.id;
       const gatewayId = timed ? timedGatewayModel(baseModel, model.effort) : baseModel;
       const price = prices.get(gatewayId) ?? { input: 32 / 1_000_000, output: 160 / 1_000_000 };
-      const inputBytes = Buffer.byteLength(gatewaySystemPrompt(prompt, timed) + serializeObservation(observation));
+      const { system, content } = gatewayPrompt(gatewayId, prompt, observation, inference);
+      const inputBytes = Buffer.byteLength(system + content);
       const reserve = ((inputBytes + 4_096) * price.input + gatewayCompletionLimit(gatewayId, timed) * price.output) * 1.25;
       const deadline = AbortSignal.timeout(budget);
       for (let attempt = 0; attempt < 2 && !deadline.aborted; attempt++) {
@@ -117,7 +124,8 @@ async function runMatch(index: number) {
           // Give late responses a bounded window to report cost. A reply
           // after the original turn deadline still counts as a reference move.
           response = await gatewayChoice(gatewayId, key!, prompt, observation,
-            AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(45_000, budget + 15_000))]), model.effort, session, timed);
+            AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(45_000, budget + 15_000))]),
+            model.effort, session, inference);
         } catch (error) {
           if (error instanceof Error && /HTTP 40[0-4]\b/.test(error.message)) throw error;
         } finally {

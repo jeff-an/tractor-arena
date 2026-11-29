@@ -3,7 +3,8 @@ import test from "node:test";
 import { applyFriendsAction, chooseFriendsAction, friendsSeatView, newFriendsMatch } from "../src/finding-friends.js";
 import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch } from "../src/full-match.js";
 import { deal, houseMove, playCards, seatView } from "../src/game.js";
-import { gatewayChoice, serializeObservation, timedGatewayModel } from "../src/gateway-model.js";
+import { COMPACT_TIMED_INFERENCE, gatewayChoice, gatewayPrompt, serializeObservation, timedGatewayModel,
+  TIMED_INFERENCE } from "../src/gateway-model.js";
 import { ModelAgent, modelOptions } from "../src/model-agent.js";
 
 test("model shortlists contain legal moves throughout four- and five-seat deals", () => {
@@ -122,7 +123,7 @@ test("timed turns use the requested model family and keep Luna High's effort", a
   const signal = new AbortController().signal;
   const request = (model: string, effort: "low" | "high") =>
     gatewayChoice(timedGatewayModel(model, effort), "fixture-key", "Play Tractor.", { options: ["play"] },
-      signal, effort, "table", true);
+      signal, effort, "table", TIMED_INFERENCE);
   assert.equal((await request("openai/gpt-6-luna", "high")).index, 0);
   const sent = (index: number) => JSON.parse(String(mock.mock.calls[index].arguments[1]?.body));
   assert.equal(sent(0).model, "openai/gpt-6-luna-fast");
@@ -134,4 +135,26 @@ test("timed turns use the requested model family and keep Luna High's effort", a
   assert.equal((await request(served, "low")).index, 0);
   assert.equal(sent(2).reasoning.effort, "minimal");
   await assert.rejects(request("openai/gpt-6-luna", "high"), /different model/);
+});
+
+test("Gemini timed prompts compact draw rows while retaining passes, declarations and elapsed time", () => {
+  const decisions = [
+    { seat: 1 as const, drawn: 7, elapsedMs: 919, action: "pass" as const },
+    { seat: 2 as const, drawn: 8, elapsedMs: 421, action: "declare" as const, cards: [22] },
+    { seat: 3 as const, drawn: 9, elapsedMs: 15_000, action: "pass" as const, timedOut: true as const },
+  ];
+  const gemini = "google/gemini-4-carbon";
+  const draw = gatewayPrompt(gemini, "Play Tractor.", { phase: "draw", draw: { drawn: 9, decisions }, options: ["pass"] },
+    COMPACT_TIMED_INFERENCE);
+  const play = gatewayPrompt(gemini, "Play Tractor.", { position: { phase: "play", drawDecisions: decisions }, options: ["play"] },
+    COMPACT_TIMED_INFERENCE);
+  const rows = [[1, 7, 919], [2, 8, 421, [22]], [3, 9, 15_000, "timeout"]];
+  assert.deepEqual(JSON.parse(draw.content).drawHistory, rows);
+  assert.deepEqual(JSON.parse(play.content).drawHistory, rows);
+  assert.deepEqual(JSON.parse(draw.content).draw, { drawn: 9 });
+  assert.match(draw.system, /Three fields means pass/);
+  const saved = gatewayPrompt(gemini, "Play Tractor.", { drawDecisions: decisions, options: [] }, TIMED_INFERENCE);
+  assert.deepEqual(JSON.parse(saved.content).drawHistory.rows, [
+    [1, 7, 919, "pass", [], false], [2, 8, 421, "declare", [22], false], [3, 9, 15_000, "pass", [], true],
+  ]);
 });

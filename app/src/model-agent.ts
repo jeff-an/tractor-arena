@@ -4,8 +4,8 @@ import { drawBids } from "./draw.js";
 import type { Play, TableSeat, Trump } from "./game.js";
 import { FRIENDS_SEATS, isFriendsView } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
-import { BENCHMARK_RULES, cachedRules, FRIENDS_BENCHMARK_RULES, gatewayChoice, serializeObservation,
-  timedGatewayModel } from "./gateway-model.js";
+import { BENCHMARK_RULES, cachedRules, COMPACT_TIMED_INFERENCE, FRIENDS_BENCHMARK_RULES, gatewayChoice,
+  serializeObservation, timedGatewayModel } from "./gateway-model.js";
 import type { gameSeatView } from "./room-state.js";
 
 type View = ReturnType<typeof gameSeatView>;
@@ -189,7 +189,7 @@ export class ModelAgent {
         const rules = isFriendsView(view) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
         if (this.model.includes("/")) {
           const { index, cachedInputTokens, inputTokens } = await gatewayChoice(
-            timedGatewayModel(this.model), this.key, rules, input, signal, undefined, this.session, true);
+            timedGatewayModel(this.model), this.key, rules, input, signal, undefined, this.session, COMPACT_TIMED_INFERENCE);
           this.cachedInputTokens += cachedInputTokens ?? 0;
           this.inputTokens += inputTokens ?? 0;
           if (options[index]) return this.selected(options, index);
