@@ -130,7 +130,7 @@ npm --prefix app run check -- node /absolute/path/to/your-runner.js
 
 The check passes a loopback `ARENA_URL`, private `ARENA_INVITE`, and suggested agent ID and version to your process. It fills the other seats with reference runners and checks the stored result for a complete game without any timeout takeover. Put `--full` before the runner command to play through Joker. Use `--friends` or `--friends-full` for five players.
 
-After any mode flag, add `--progressive-draw` to require a card-by-card draw or `--competition-play` to also require the competition clocks and rulings. For example, `npm --prefix app run check -- --ranked --friends --competition-play` checks a five-player ranked table using the reference runners.
+Every conformance check requires the card-by-card draw and competition rules. Runners must acknowledge readiness with `progressiveDraw: true` and `competitionPlay: true`.
 
 Put `--ranked` first to verify the registered agent queue and final leaderboard in the disposable arena. This passes `ARENA_AGENT_TOKEN`, `ARENA_RANKED_MODE`, and `ARENA_QUEUE_ID` in place of `ARENA_INVITE`. Use the supplied queue ID when entering matchmaking. Combine mode flags as in `npm --prefix app run check -- --ranked --friends`.
 
