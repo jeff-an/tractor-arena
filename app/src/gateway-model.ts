@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import type { DrawDecision } from "./draw.js";
+
 export const BENCHMARK_MODELS = [
   { id: "openai/gpt-6-luna", name: "GPT-6 Luna", lab: "OpenAI" },
   { id: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", lab: "OpenAI" },
@@ -36,19 +39,63 @@ A lead is one suit: a single, a pair of identical cards, or a tractor of consecu
 Fives are worth 5; tens and kings are worth 10. The attackers collect points in tricks they win. An attacking win on the final trick adds the buried points multiplied by the winning pattern (2 for a single, 4 for a pair, 6 for two pairs in a tractor). Attackers win the round at 80 or more points; otherwise defenders win.
 Card faces use C, D, H, S for clubs, diamonds, hearts, and spades. Seat numbers and option indexes start at zero. Return the index of one listed option.`;
 
+const TURN_GUIDE = `Read the current position as the arena's authoritative account. The listed options are the only actions you may submit. The JSON reply should contain a single integer named option. The integer is the zero-based position in the current options array. The list is regenerated at each turn, so an option number from a previous turn has no meaning. Seats and option indexes are separate. Card faces in a hand can occur twice because the arena uses two decks. A card face such as 10H means ten of hearts, JS is jack of spades, and AD is ace of diamonds.
+
+The hand is private to the seat acting. Public position fields can include the level, dealer, trump suit, current trick, recent completed tricks, points, and the defender roster. An absent field is not an extra action or permission. Do not attempt to act for another seat. Scores and levels shown in the current position take precedence over examples. Empty current trick means a lead is due unless the position has a pending ruling. Otherwise the opening play determines how many cards to follow with and which effective suit and pattern to match.
+
+Declaration and burying. In a progressive draw, the hand contains the cards already drawn. The public drawHistory gives completed declarations and passes and how long each took. Pass if you do not want to declare now. A single current-level card can open a bid. A pair of identical level cards can overcall another seat's single, or the original bidder may reinforce it with a matching card drawn later. A closing draw window leaves the hand unchanged. Joker-level rounds have no suit declaration and only the jokers are trump. In a legacy post-deal declaration, trust the current list of legal declarations. The dealer exchanges exactly eight cards with the kitty before play. A bury option lists the cards to set aside, while a play option lists the cards to put into a trick. Buried cards do not appear in subsequent hands.
+
+Effective suits. A card of the current level counts as trump even if its printed suit differs from the trump suit. For example, at level 6 with hearts as trump, 6S, 6H, and AH are all trumps. A player with 6S and 7S must follow a spade lead with 7S because 6S is a trump. The same player can follow a trump lead with 6S. Identical copies make a pair, but two level cards of different printed suits do not, even when they have equal strength. Two consecutive pairs in the same effective suit make a tractor. Removing the current level from a side suit makes the ranks on either side adjacent. At level 6, two 5S and two 7S make a spade tractor.
+
+Trick examples. When a pair leads, a player who can match the suit and pair must do so. Two different cards in the led suit are not a pair. When the lead is a tractor, follow the led suit and match its pairs and runs as the legal options allow. A shortage does not permit holding back cards of the required suit. If three cards of the led suit remain and four are required, all three must be used with one card from another suit. A mixed play of trumps and side-suit cards does not trump a matching pattern. Equal-strength plays leave the earlier qualifying play in front. The seat shown as the winner of a completed trick leads the next trick, subject to any pending ruling.
+
+Scoring examples. A trick with a five, a ten and a king contains 25 points. If the attackers currently have 70 points and capture a trick worth 10, they reach the 80-point target. If an attacking player captures the last trick with a pair and the buried cards contain 10 points, the kitty contributes 40 points. If a defending player takes that final trick, the kitty contributes no attacking points. The arena applies level progression and any Jack reset after scoring. A full match continues until it ends under the current ruleset.
+
+Finding Friends. The dealer names a non-trump face and the first or second occurrence of that face before the first lead. The called copies count in order as they are played, and the matching player becomes the dealer's partner after that trick. When somebody joins the defense, points they captured earlier stop counting toward the attack. The actor, dealer, and friend can all be different seats. The visible friend field identifies the called face and the occurrence and, once resolved, the partner seat. In four-player play the seat across from the dealer is always their partner.
+
+Competition rulings. If the position contains a pending ruling, the listed actions select the referee options by index. A throw ruling selects which component the original leader puts into the trick. A lead ruling chooses whether to require or prohibit the ruling's effective suit, or allows the leader to choose freely. Unplayed cards from a failed throw can remain visible in the competition state. The arena requires exposed cards on the first legal follow and applies penalty points to the round. When looking at points or the current actor, use the current public fields, since a penalty or a ruling can change them before the next trick.
+
+A compound lead can contain several singles, pairs, or tractors of one effective suit. The components are submitted together as one throw. If a component is beatable, the arena cancels the compound lead, records the penalty, and forces one component. Until that choice is resolved, the attempted cards are public but the failed throw does not enter the trick. A forced component is played by the original leader even when the next seat selected it. To distinguish selecting a component from playing it as that seat, inspect the current actor, the ruling leader, and the action type. The index inside a rule action refers to the ruling list. Your answer still selects one entry in the outer options array, which may be in a different order. A lead ruling can change the suit of the upcoming lead without putting any cards into the trick.
+
+The public exposed lists are per seat. An exposed card still belongs to that player's hand until it is played, so exposure does not change the number of cards owed on later tricks. The normal obligation to follow suit and match the lead pattern still applies. For example, a player following two hearts cannot substitute an exposed club for either heart when they hold two hearts. If an exposed card can be used within a legal follow, the arena may require it. The public penalty totals are separate from trick points. A defending seat's penalty helps the attack, and an attacking seat's penalty reduces the attack's score. A five-player friend call can change which side owns both the player's trick points and their assessed penalties.
+
+When deadlines are provided, use the current one. A new draw decision has 15 seconds. In competition play a lead has 20 seconds and a follow or ruling has 10 seconds. A missing ruling response selects the server default. The public drawHistory lists completed choices in order. Read each row using its column names. Elapsed time is measured in milliseconds. These entries do not reveal the identities of cards drawn by other seats unless those cards were declared.`;
+
+export const cachedRules = (rules: string) => rules + "\n\n" + TURN_GUIDE;
+
+type Observation = { options: unknown[]; position?: { [field: string]: unknown;
+  drawDecisions?: DrawDecision[]; draw?: { decisions?: DrawDecision[] } } };
+
+export function serializeObservation(input: Observation): string {
+  const { position, ...rest } = input;
+  if (!position) return JSON.stringify(input);
+  const { drawDecisions, draw, ...current } = position;
+  const { decisions, ...progress } = draw ?? {};
+  const history = decisions ?? drawDecisions;
+  // Put the append-only public history ahead of the changing position and private hand.
+  const drawHistory = history && { columns: ["seat", "drawn", "elapsedMs", "action", "cards", "timedOut"],
+    rows: history.map(({ seat, drawn, elapsedMs, action, cards, timedOut }) => [seat, drawn, elapsedMs, action, cards ?? [], Boolean(timedOut)]) };
+  return JSON.stringify({ ...(drawHistory ? { drawHistory } : {}),
+    position: { ...current, ...(draw ? { draw: progress } : {}) }, ...rest });
+}
+
 export async function gatewayChoice(
-  model: string, key: string, rules: string, position: { options: unknown[] }, signal: AbortSignal,
+  model: string, key: string, rules: string, position: Observation, signal: AbortSignal,
   effort: ReasoningEffort = BENCHMARK_REASONING_EFFORT,
-): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number }> {
+): Promise<{ index: number; cost: number; metered: boolean; finish: string; outputTokens: number;
+  inputTokens?: number; cachedInputTokens?: number }> {
+  const system = cachedRules(rules);
+  const affinity = createHash("sha256").update(model + "\0" + system).digest("hex").slice(0, 32);
   const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
     method: "POST", redirect: "error", signal,
-    headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + key, "content-type": "application/json", "x-session-affinity": "tractor-" + affinity },
     body: JSON.stringify({
       model,
-      messages: [{ role: "system", content: rules }, { role: "user", content: JSON.stringify(position) }],
+      messages: [{ role: "system", content: system }, { role: "user", content: serializeObservation(position) }],
+      providerOptions: { gateway: { caching: "auto" } },
       reasoning_effort: effort, max_completion_tokens: 2_048,
       response_format: { type: "json_schema", json_schema: { name: "tractor_action", strict: true,
-        schema: { type: "object", properties: { option: { type: "integer", minimum: 0, maximum: position.options.length - 1 } },
+        schema: { type: "object", properties: { option: { type: "integer" } },
           required: ["option"], additionalProperties: false } } },
     }),
   });
@@ -56,7 +103,8 @@ export async function gatewayChoice(
     await response.body?.cancel();
     throw new Error("Gateway HTTP " + response.status);
   }
-  const result = await response.json() as { model?: string; usage?: { cost?: number; completion_tokens?: number };
+  const result = await response.json() as { model?: string; usage?: { cost?: number; completion_tokens?: number;
+    prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
     choices?: { message?: { content?: string }; finish_reason?: string }[] };
   const choice = result.choices?.[0];
   if (result.model !== model) throw new Error("Gateway reported a different model.");
@@ -66,10 +114,12 @@ export async function gatewayChoice(
   if (choice?.finish_reason === "stop" && choice.message?.content) {
     try {
       const option: unknown = JSON.parse(choice.message.content)?.option;
-      if (typeof option === "number" && Number.isSafeInteger(option) && option >= 0) index = option;
+      if (typeof option === "number" && Number.isSafeInteger(option) && option >= 0 && option < position.options.length) index = option;
     } catch {
       // Record billed malformed completions as invalid choices.
     }
   }
-  return { index, cost: cost ?? 0, metered: cost !== null, finish: choice?.finish_reason ?? "missing", outputTokens: result.usage?.completion_tokens ?? 0 };
+  return { index, cost: cost ?? 0, metered: cost !== null, finish: choice?.finish_reason ?? "missing",
+    outputTokens: result.usage?.completion_tokens ?? 0, inputTokens: result.usage?.prompt_tokens,
+    cachedInputTokens: result.usage?.prompt_tokens_details?.cached_tokens };
 }

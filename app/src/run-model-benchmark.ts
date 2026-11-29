@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { deal, playCards } from "./game.js";
 import { BENCHMARK_RULES, BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION,
-  benchmarkModels, gatewayChoice } from "./gateway-model.js";
+  benchmarkModels, cachedRules, gatewayChoice } from "./gateway-model.js";
 import { TURN_MS } from "./room-state.js";
 import { choices, observation, schedule, scoreBenchmark, validCampaign } from "./model-benchmark.js";
 import type { BenchmarkRecord, BenchmarkRound } from "./model-benchmark.js";
@@ -64,7 +64,7 @@ function turnElapsed(start: number, signal: AbortSignal, model: string): number 
 function reserveRequest(position: object) {
   // Allow four times the most expensive roster model's listed token rates.
   // Byte counts and fixed overhead conservatively bound prompt tokens.
-  const input = Buffer.byteLength(BENCHMARK_RULES + JSON.stringify(position)) + 4_096;
+  const input = Buffer.byteLength(cachedRules(BENCHMARK_RULES) + JSON.stringify(position)) + 4_096;
   const reserve = (input * 32 + 2_048 * 160) / 1_000_000;
   if (cost + unmeteredReserve + inFlightReserve + reserve > limit) {
     throw new Error("Gateway benchmark reached the configured spend limit.");

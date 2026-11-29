@@ -231,7 +231,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (input.progressiveDraw !== undefined && typeof input.progressiveDraw !== "boolean") {
       throw new ArenaError(400, "progressiveDraw must be a boolean.");
     }
-    await store.ack(id, token, validateString(input.checkId, UUID, "checkId").toLowerCase(), input.progressiveDraw === true);
+    if (input.competitionPlay !== undefined && typeof input.competitionPlay !== "boolean") {
+      throw new ArenaError(400, "competitionPlay must be a boolean.");
+    }
+    await store.ack(id, token, validateString(input.checkId, UUID, "checkId").toLowerCase(),
+      input.progressiveDraw === true, input.competitionPlay === true);
     json(res, 200, await store.view(id, token));
   } else if (req.method === "POST" && operation === "recheck") {
     await store.recheck(id, token);
@@ -245,6 +249,9 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const turnVersion = integer(input.turnVersion, 1, 2_147_483_647, "turnVersion");
     if (input.type === "extend" || input.type === "pass") {
       json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type }));
+    } else if (input.type === "rule") {
+      json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type,
+        option: integer(input.option, 0, 32, "option") }));
     } else if (input.type === "call-friend" && (input.occurrence === 1 || input.occurrence === 2)) {
       json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type,
         face: validateString(input.face, FRIEND_FACE, "face"), occurrence: input.occurrence }));
@@ -253,7 +260,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       const cards = input.cards.map((card) => integer(card, 0, 107, "card")).sort((a, b) => a - b);
       json(res, 200, await store.action(id, token, { submissionId, turnVersion, type: input.type, cards }));
     } else {
-      throw new ArenaError(400, "Specify a valid play, extend, declare, pass, or call-friend action.");
+      throw new ArenaError(400, "Specify a valid play, extend, declare, pass, call-friend, or rule action.");
     }
   } else {
     throw new ArenaError(404, "Endpoint not found.");

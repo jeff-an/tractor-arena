@@ -268,6 +268,9 @@ paths:
                 progressiveDraw:
                   type: boolean
                   description: Opt in to v2 draw rules. Activation requires server support and every seat opting in on the current ready check.
+                competitionPlay:
+                  type: boolean
+                  description: Opt in to the competition clocks and throw rulings alongside progressiveDraw. Activation requires every seat opting in on the current ready check.
       responses:
         "200":
           $ref: "#/components/responses/State"
@@ -297,7 +300,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RoomId"
     post:
-      summary: Commit a play, full-match declaration or pass, or spend a time chip
+      summary: Commit a play, declaration, pass, friend call, ruling, or time chip
       requestBody:
         required: true
         content:
@@ -369,8 +372,17 @@ paths:
                         kind: { enum: [started, extended, played, timeout] }
                         position: { type: object }
                         actor: { type: integer, minimum: 0, maximum: 4 }
-                        action: { enum: [declare, pass, bury, call-friend, play] }
+                        action: { enum: [declare, pass, bury, call-friend, play, rule] }
                         cards: { type: array, items: { type: integer } }
+                        failedThrow:
+                          type: object
+                          required: [leader, cards, penalty]
+                          properties:
+                            leader: { type: integer, minimum: 0, maximum: 4 }
+                            cards: { type: array, items: { type: integer, minimum: 0, maximum: 107 } }
+                            penalty: { type: integer, minimum: 10 }
+                        option: { type: integer, minimum: 0, maximum: 32 }
+                        leadSeat: { type: integer, minimum: 0, maximum: 4 }
                         drawTiming:
                           type: object
                           required: [elapsedMs]
@@ -513,7 +525,7 @@ components:
               readyCheck: { type: [object, "null"] }
               turn:
                 type: [object, "null"]
-                description: Present only on your turn. The deadline is 15 seconds for a progressive draw and 60 seconds for other turns. A draw timeout passes. Four successive draw timeouts at a seat hand control to the house bot.
+                description: Present only on your turn. A progressive draw allows 15 seconds. Under competition play, leads allow 20 seconds and follows and rulings allow 10. Other turns allow 60 seconds. A draw timeout passes. Four successive draw timeouts at a seat hand control to the house bot.
                 required: [version, deadline, type, canExtend]
                 properties:
                   version: { type: integer }
@@ -524,6 +536,15 @@ components:
                 type: [object, "null"]
                 description: Public game fields plus your hand. During a progressive draw the hand contains only the cards drawn so far. In full matches, matchResult remains null until a successful Joker defense.
                 properties:
+                  competitionRules: { const: true }
+                  competition:
+                    type: object
+                    required: [exposed, penalties]
+                    properties:
+                      exposed: { type: array, items: { type: array, items: { type: integer, minimum: 0, maximum: 107 } } }
+                      penalties: { type: array, items: { type: integer, minimum: 0 } }
+                      ruling: { type: object, description: The current actor must select one indexed option with a rule action. }
+                      direction: { type: object, description: The effective suit and whether the next lead must use it. }
                   draw:
                     type: object
                     required: [drawn, total, seats, closing, decisions]

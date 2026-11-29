@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { BENCHMARK_RULES, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { BENCHMARK_RULES, cachedRules, gatewayChoice, VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
 import { FRIENDS_BALANCED_PROTOCOL, FRIENDS_CLAUDE_PROTOCOL, FRIENDS_CROSSOVER_PROTOCOL, MAX_PILOT_ACTIONS, PILOT_PROTOCOLS,
-  pilotSchedule, pilotTurn, playPilot, scorePilot, startPilot } from "./model-match-benchmark.js";
+  pilotSchedule, pilotTurn, replayPilotAction, scorePilot, startPilot } from "./model-match-benchmark.js";
 import type { PilotMode, PilotRecord } from "./model-match-benchmark.js";
-import { TURN_MS } from "./room-state.js";
+import { turnMs } from "./room-state.js";
 
 const [format, output, countText, option] = process.argv.slice(2);
 const friendsProtocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL
@@ -12,7 +12,7 @@ const friendsProtocol = option === "--claude" ? FRIENDS_CLAUDE_PROTOCOL
   : option === "--balance" ? FRIENDS_BALANCED_PROTOCOL : undefined;
 if (!Object.hasOwn(PILOT_PROTOCOLS, format ?? "") || !output || !countText ||
     (option !== undefined && (format !== "friends" || !friendsProtocol))) {
-  throw new Error("Use model-match-benchmark <full|friends|friends-full> <output.json> <count> [--claude|--crossover|--balance for friends].");
+  throw new Error("Use model-match-benchmark <quick|full|friends|friends-full> <output.json> <count> [--claude|--crossover|--balance for friends].");
 }
 if (existsSync(output)) throw new Error("Benchmark output already exists.");
 const mode = format as PilotMode;
@@ -34,21 +34,22 @@ const key = process.env.ARENA_MODEL_API_KEY_FILE ? readFileSync(process.env.AREN
 const limit = Number(process.env.ARENA_BENCHMARK_COST_LIMIT);
 if (!key || !Number.isFinite(limit) || limit <= 0) throw new Error("Set the gateway key and an explicit pilot spend limit.");
 
-const record: PilotRecord = saved?.record ?? { protocol, seed, matches: schedule.map(({ models }) => ({
-  picks: [], measurements: models.map(() => ({ cost: 0, ms: 0, turns: 0 })),
-})) };
+const competition = saved ? Boolean(saved.record.competition) : mode === "quick" || process.env.ARENA_COMPETITION_PLAY !== "0";
+const record: PilotRecord = saved?.record ?? { protocol, seed, ...(competition ? { competition: true } : {}),
+  matches: schedule.map(({ models }) => ({ picks: [], measurements: models.map(() => ({ cost: 0, ms: 0, turns: 0 })),
+    ...(competition ? { turnDurationsMs: [] } : {}) })) };
 let cost = saved?.cost ?? 0;
 let unmetered = (saved?.unmetered ?? 0) + (saved?.pending ?? 0);
 let pending = 0;
 let completed = 0;
 const stop = new AbortController();
-const rules = mode === "full"
+const rules = mode === "quick" ? BENCHMARK_RULES : mode === "full"
   ? BENCHMARK_RULES.replace("Play a four-player Tractor (Sheng Ji) round.", "Play a four-player Tractor (Sheng Ji) full match.")
   : BENCHMARK_RULES.replace(/^.*\n/, "Play five-player Tractor (Sheng Ji), Finding Friends. Seats play clockwise. " +
     "The dealer buries eight cards, calls the first or second played copy of a non-trump card, and leads first. " +
     "Whoever plays the called copy joins the dealer after that trick. Their earlier points stop counting for the attack. " +
     "The dealer defends alone if the call finds nobody or finds the dealer.\n");
-const prompt = rules + (mode === "friends" ? "" :
+const prompt = rules + (mode === "friends" || mode === "quick" ? "" :
   "\nPlayers may declare one or two identical cards of the current level or pass. Two cards overcall a single. " +
   "The winning side advances levels. At Joker only jokers are trump, and a successful defense ends the match. " +
   (mode === "full" ? "Partners share a level." : "Each seat has its own level. A solo dealer's defending level gain is doubled."));
@@ -60,24 +61,25 @@ function save() {
 
 async function runMatch(index: number) {
   const { models, seed } = schedule[index];
-  const { picks, measurements } = record.matches[index];
-  let match = startPilot(mode, seed);
+  const { picks, measurements, turnDurationsMs } = record.matches[index];
+  let match = startPilot(mode, seed, competition);
   for (const [turn, pick] of picks.entries()) {
     const { options, reference } = pilotTurn(match, turn);
-    match = playPilot(match, pick === -1 ? reference : options[pick]);
+    match = replayPilotAction(match, pick === -1 ? reference : options[pick], turnDurationsMs?.[turn], pick === -1);
   }
   while (!match.result) {
     stop.signal.throwIfAborted();
     if (picks.length >= MAX_PILOT_ACTIONS) throw new Error("A pilot match exceeded the action cap.");
     const start = performance.now();
+    const budget = turnMs(match);
     const { options, reference, observation } = pilotTurn(match, picks.length);
     const measured = measurements[match.active.actor];
     const model = catalogue.get(models[match.active.actor])!;
     let pick = 0;
     if (options.length > 1) {
       pick = -1;
-      const reserve = ((Buffer.byteLength(prompt + JSON.stringify(observation)) + 4_096) * 32 + 2_048 * 160) / 1_000_000;
-      const deadline = AbortSignal.timeout(TURN_MS);
+      const reserve = ((Buffer.byteLength(cachedRules(prompt) + JSON.stringify(observation)) + 4_096) * 32 + 2_048 * 160) / 1_000_000;
+      const deadline = AbortSignal.timeout(budget);
       for (let attempt = 0; attempt < 2 && !deadline.aborted; attempt++) {
         stop.signal.throwIfAborted();
         if (cost + unmetered + pending + reserve > limit) throw new Error("Reached the pilot spend limit.");
@@ -96,7 +98,7 @@ async function runMatch(index: number) {
         if (!response) continue;
         cost += response.cost;
         measured.cost += response.cost;
-        if (deadline.aborted || !options[response.index]) continue;
+        if (deadline.aborted || performance.now() - start >= budget || !options[response.index]) continue;
         pick = response.index;
         measured.ms += performance.now() - start;
         measured.turns++;
@@ -104,8 +106,10 @@ async function runMatch(index: number) {
       }
     }
     picks.push(pick);
+    const elapsed = Math.min(budget, Math.floor(performance.now() - start));
+    turnDurationsMs?.push(elapsed);
     const roundsBefore = match.deals.length;
-    match = playPilot(match, pick === -1 ? reference : options[pick]);
+    match = replayPilotAction(match, pick === -1 ? reference : options[pick], competition ? elapsed : undefined, pick === -1);
     save();
     if (match.deals.length > roundsBefore && mode !== "friends" && match.deals.length % 5 === 0) {
       console.error(mode + " match " + (index + 1) + " reached round " + match.deals.length + " · $" + cost.toFixed(2));

@@ -19,7 +19,16 @@ type Component = { cards: Card[]; pairs: number; strength: number };
 
 export type Play<S extends TableSeat = Seat> = { seat: S; cards: Card[] };
 export type Trick<S extends TableSeat = Seat> = { plays: Play<S>[]; winner: S; points: number };
-type TrickTable<S extends TableSeat> = { actor: S; hands: Card[][]; trump: Trump; trick: Play<S>[] };
+export type Ruling = { kind: "throw"; leader: TableSeat; cards: Card[]; options: Card[][] }
+  | { kind: "lead"; leader: TableSeat; options: (LeadDirection | null)[] };
+type LeadDirection = { suit: EffectiveSuit; require: boolean };
+export type Competition = { exposed: Card[][]; penalties: number[]; ruling?: Ruling; direction?: LeadDirection };
+export type FailedThrow = { leader: TableSeat; cards: Card[]; penalty: number };
+export type RuleAction = { type: "rule"; option: number };
+export const defaultRuling = (ruling: Ruling): RuleAction =>
+  ({ type: "rule", option: ruling.kind === "throw" ? ruling.options.length - 1 : 0 });
+type TrickTable<S extends TableSeat> = { actor: S; hands: Card[][]; trump: Trump; trick: Play<S>[]; competition?: Competition };
+type TrickMove<S extends TableSeat> = { played: Card[]; completed?: Trick<S>; failedThrow?: FailedThrow };
 export type Result = {
   winner: "defenders" | "attackers";
   attackingPoints: number;
@@ -41,6 +50,7 @@ export type Game = {
   trick: Play[];
   tricks: Trick[];
   attackingPoints: number;
+  competition?: Competition;
   result?: Result;
 };
 
@@ -256,11 +266,14 @@ function hasStrongerPart(cards: Card[], part: Component, trump: Trump): boolean 
     selectedPairs(pairs, mask).at(-1)!.strength > part.strength);
 }
 
+function leadSuit(cards: Card[], trump: Trump): EffectiveSuit {
+  const suit = effectiveSuit(cards[0], trump);
+  if (!cards.every((card) => effectiveSuit(card, trump) === suit)) throw new InvalidMove("A lead must belong to one effective suit.");
+  return suit;
+}
+
 function resolveLead<S extends TableSeat>(game: TrickTable<S>, cards: Card[]): Card[] {
-  const suit = effectiveSuit(cards[0], game.trump);
-  if (!cards.every((card) => effectiveSuit(card, game.trump) === suit)) {
-    throw new InvalidMove("A lead must belong to one effective suit.");
-  }
+  const suit = leadSuit(cards, game.trump);
   const parts = components(cards, game.trump);
   if (parts.length === 1) return cards;
   const beatable = parts.filter((part) => game.hands.some((hand, seat) =>
@@ -268,6 +281,72 @@ function resolveLead<S extends TableSeat>(game: TrickTable<S>, cards: Card[]): C
   // A failed throw is reduced to the smallest beatable component. The
   // submitted cards stay in hand except for the component actually led.
   return beatable.at(-1)?.cards ?? cards;
+}
+
+export function newCompetition(seats: readonly TableSeat[]): Competition {
+  return { exposed: seats.map(() => []), penalties: seats.map(() => 0) };
+}
+
+export function penaltyAdjustment(competition: Competition | undefined, defender: (seat: TableSeat) => boolean): number {
+  return competition?.penalties.reduce((points, penalty, seat) => points + penalty * (defender(seat as TableSeat) ? 1 : -1), 0) ?? 0;
+}
+
+function acceptsDirection(suit: EffectiveSuit, direction?: LeadDirection): boolean {
+  return !direction || (suit === direction.suit) === direction.require;
+}
+
+function enforceLead<S extends TableSeat>(table: TrickTable<S>, cards: Card[], seats: readonly S[], allied: (seat: S) => boolean): TrickMove<S> | undefined {
+  const rules = table.competition!;
+  const suit = leadSuit(cards, table.trump);
+  if (!acceptsDirection(suit, rules.direction)) throw new InvalidMove("Follow the ruling on which suit may be led.");
+  delete rules.direction;
+  const parts = components(cards, table.trump);
+  if (parts.length === 1) return undefined;
+  let partnerCanBeat = false;
+  const beatable = parts.filter(part => {
+    const opponents = seats.filter(seat => seat !== table.actor && hasStrongerPart(
+      table.hands[seat].filter(card => effectiveSuit(card, table.trump) === suit), part, table.trump));
+    if (opponents.some(allied)) partnerCanBeat = true;
+    return opponents.length > 0;
+  });
+  if (!beatable.length) return undefined;
+
+  // Article 34 permits either level 1 or 2. The automated referee uses the level 1 penalty per failed component.
+  const leader = table.actor;
+  const penalty = beatable.length * 10;
+  rules.penalties[leader] += penalty;
+  const failedThrow = { leader, cards, penalty };
+  const options = (partnerCanBeat ? parts : beatable).map(part => part.cards);
+  if (options.length === 1) {
+    exposeRemainder(rules, leader, cards, options[0]);
+    return { ...commitTrick(table, seats, options[0]), failedThrow };
+  }
+  rules.ruling = { kind: "throw", leader, cards, options };
+  table.actor = seats[(leader + 1) % seats.length];
+  return { played: [], failedThrow };
+}
+
+function exposeRemainder(rules: Competition, leader: TableSeat, cards: Card[], forced: Card[]): void {
+  // Returned cards from the failed throw remain visibly exposed until played.
+  rules.exposed[leader] = [...new Set([...rules.exposed[leader], ...cards.filter(card => !forced.includes(card))])];
+}
+
+export function ruleTrick<S extends TableSeat>(table: TrickTable<S>, seats: readonly S[], option: number): TrickMove<S> {
+  const rules = table.competition;
+  const ruling = rules?.ruling;
+  if (!rules || !ruling || !Number.isInteger(option) || option < 0 || option >= ruling.options.length) {
+    throw new InvalidMove("Choose an available ruling option.");
+  }
+  table.actor = seats[ruling.leader];
+  delete rules.ruling;
+  if (ruling.kind === "throw") {
+    const played = ruling.options[option];
+    exposeRemainder(rules, ruling.leader, ruling.cards, played);
+    return commitTrick(table, seats, played);
+  }
+  const direction = ruling.options[option];
+  if (direction) rules.direction = direction;
+  return { played: [] };
 }
 
 function validateFollow<S extends TableSeat>(game: TrickTable<S>, cards: Card[], opening: Play<S>): void {
@@ -284,6 +363,45 @@ function validateFollow<S extends TableSeat>(game: TrickTable<S>, cards: Card[],
   if (compareScores(supplied.score, possible.score) < 0) {
     throw new InvalidMove("Follow the led pattern as closely as your hand allows.");
   }
+}
+
+function exposedFollow(hand: Card[], opening: Play<TableSeat>, trump: Trump, exposed: Card[]): Card[] {
+  const visible = new Set(exposed);
+  const prioritize = (cards: Card[]) => [...cards].sort((a, b) => Number(visible.has(b)) - Number(visible.has(a)));
+  const suit = effectiveSuit(opening.cards[0], trump);
+  const same = prioritize(hand.filter(card => effectiveSuit(card, trump) === suit));
+  const count = opening.cards.length;
+  if (same.length <= count) {
+    const off = prioritize(hand.filter(card => effectiveSuit(card, trump) !== suit));
+    return [...same, ...off.slice(0, count - same.length)];
+  }
+
+  const shape = components(opening.cards, trump);
+  const bestPattern = followPlan(same, shape, trump);
+  const pairCount = bestPattern.score.at(-1)!;
+  const pairs = pairsIn(same, trump);
+  const fill = (forced: Card[]) => [...forced, ...same.filter(card => !forced.includes(card)).slice(0, count - forced.length)];
+  const countExposed = (cards: Card[]) => cards.filter(card => visible.has(card)).length;
+  let best = fill(bestPattern.cards);
+  let bestExposed = countExposed(best);
+  const maxExposed = Math.min(count, countExposed(same));
+  function search(start: number, left: number, forced: Card[]) {
+    if (bestExposed === maxExposed) return;
+    if (!left) {
+      const candidate = fill(forced);
+      const total = countExposed(candidate);
+      if (total > bestExposed && compareScores(followPlan(candidate, shape, trump).score, bestPattern.score) === 0) {
+        best = candidate;
+        bestExposed = total;
+      }
+      return;
+    }
+    for (let index = start; index <= pairs.length - left; index++) {
+      search(index + 1, left - 1, [...forced, ...pairs[index].cards]);
+    }
+  }
+  search(0, pairCount, []);
+  return best;
 }
 
 export function trickWinner<S extends TableSeat>(plays: Play<S>[], trump: Trump): S {
@@ -321,15 +439,15 @@ export function cardPoints(card: Card): number {
 const sumPoints = (cards: readonly Card[]) => cards.reduce((sum, card) => sum + cardPoints(card), 0);
 
 export function scoreTricks<S extends TableSeat>(trump: Trump, kitty: Card[], previousPoints: number, last: Trick<S>,
-  attackingLast: boolean): Omit<Result, "finalLevels"> {
+  attackingLast: boolean, adjustment = 0): Omit<Result, "finalLevels"> {
   const finalShape = components(last.plays.find((play) => play.seat === last.winner)!.cards, trump);
   const longest = finalShape[0].cards.length;
   const multiplier = longest === 1 ? (finalShape.length === 1 ? 2 : 3) : longest + 2;
   const kittyPoints = attackingLast ? multiplier * sumPoints(kitty) : 0;
-  const attackingPoints = previousPoints + kittyPoints;
+  const attackingPoints = previousPoints + kittyPoints + adjustment;
   const winner = attackingPoints >= 80 ? "attackers" : "defenders";
   const levelsGained = winner === "attackers" ? Math.floor((attackingPoints - 80) / 40)
-    : attackingPoints === 0 ? 3 : attackingPoints < 40 ? 2 : 1;
+    : attackingPoints <= 0 ? 3 + Math.floor(-attackingPoints / 40) : attackingPoints < 40 ? 2 : 1;
   const jack = trump.level === "J" ? SUITS.indexOf(trump.suit) * 13 + RANKS.indexOf("J") : -1;
   const jackReset = trump.level === "J" && attackingLast && winner === "attackers" &&
     finalShape.some((part) => part.cards.length === longest && part.cards.some((card) => face(card) === jack));
@@ -347,7 +465,8 @@ export function advanceLevel(level: Level, gain: number, winner: Result["winner"
 export function scoreDeal(game: Game, last: Trick): Result {
   const defenders = partnerTeam(game.dealer);
   const attackers = 1 - defenders;
-  const score = scoreTricks(game.trump, game.kitty, game.attackingPoints, last, partnerTeam(last.winner) === attackers);
+  const adjustment = penaltyAdjustment(game.competition, seat => seat % 2 === defenders);
+  const score = scoreTricks(game.trump, game.kitty, game.attackingPoints, last, partnerTeam(last.winner) === attackers, adjustment);
   const finalLevels: [Level, Level] = [...game.levels];
   const advanced = score.winner === "attackers" ? attackers : defenders;
   finalLevels[advanced] = advanceLevel(finalLevels[advanced], score.levelsGained, score.winner, game.ruleset === FULL_RULESET);
@@ -363,13 +482,30 @@ export function sortedSelection(hand: Card[], selection: Card[]): Card[] {
 }
 
 // The caller owns a copy of the table. The shared trick rules depend on the seat order, not team membership.
-export function playTrick<S extends TableSeat>(table: TrickTable<S>, seats: readonly S[], cards: Card[]): {
-  played: Card[]; completed?: Trick<S>;
-} {
-  const actor = table.actor;
+export function playTrick<S extends TableSeat>(table: TrickTable<S>, seats: readonly S[], cards: Card[],
+  allied: (seat: S) => boolean = () => false): TrickMove<S> {
+  const rules = table.competition;
   const opening = table.trick[0];
-  if (opening) validateFollow(table, cards, opening);
-  const played = opening ? cards : resolveLead(table, cards);
+  if (rules?.ruling) throw new InvalidMove("The table is waiting for a ruling.");
+  if (opening) {
+    validateFollow(table, cards, opening);
+    const exposed = rules?.exposed[table.actor];
+    if (exposed?.length) {
+      const required = exposedFollow(table.hands[table.actor], opening, table.trump, exposed);
+      if (required.filter(card => exposed.includes(card)).length > cards.filter(card => exposed.includes(card)).length) {
+        throw new InvalidMove("Play the exposed penalty cards as soon as they can legally follow.");
+      }
+    }
+    return commitTrick(table, seats, cards);
+  }
+  if (rules) return enforceLead(table, cards, seats, allied) ?? commitTrick(table, seats, cards);
+  return commitTrick(table, seats, resolveLead(table, cards));
+}
+
+function commitTrick<S extends TableSeat>(table: TrickTable<S>, seats: readonly S[], played: Card[]): TrickMove<S> {
+  const actor = table.actor;
+  const rules = table.competition;
+  if (rules) rules.exposed[actor] = rules.exposed[actor].filter(card => !played.includes(card));
   table.hands[actor] = table.hands[actor].filter((card) => !played.includes(card));
   table.trick.push({ seat: actor, cards: played });
   if (table.trick.length !== seats.length) {
@@ -380,10 +516,20 @@ export function playTrick<S extends TableSeat>(table: TrickTable<S>, seats: read
   const completed = { plays: table.trick, winner, points: sumPoints(table.trick.flatMap((play) => play.cards)) };
   table.actor = winner;
   table.trick = [];
+  if (rules?.exposed[winner].length) {
+    const hand = table.hands[winner];
+    const suits = new Set(hand.map(card => effectiveSuit(card, table.trump)));
+    if (suits.size > 1) {
+      const exposedSuits = new Set(rules.exposed[winner].map(card => effectiveSuit(card, table.trump)));
+      rules.ruling = { kind: "lead", leader: winner, options: [null,
+        ...[...exposedSuits].flatMap(suit => [{ suit, require: true }, { suit, require: false }])] };
+      table.actor = seats[(winner + 1) % seats.length];
+    }
+  }
   return { played, completed };
 }
 
-export function playCards(current: Game, seat: Seat, selection: Card[]): { game: Game; played: Card[] } {
+export function playCards(current: Game, seat: Seat, selection: Card[]): { game: Game; played: Card[]; failedThrow?: FailedThrow } {
   if (current.phase === "finished" || current.actor !== seat) throw new InvalidMove("This seat has no pending turn.");
   const cards = sortedSelection(current.hands[seat], selection);
   const game = structuredClone(current);
@@ -394,7 +540,7 @@ export function playCards(current: Game, seat: Seat, selection: Card[]): { game:
     game.phase = "play";
     return { game, played: cards };
   }
-  const { played, completed } = playTrick(game, SEATS, cards);
+  const { played, completed, failedThrow } = playTrick(game, SEATS, cards, other => other % 2 === seat % 2);
   if (completed) {
     const { winner, points } = completed;
     if (partnerTeam(winner) !== partnerTeam(game.dealer)) game.attackingPoints += points;
@@ -404,7 +550,7 @@ export function playCards(current: Game, seat: Seat, selection: Card[]): { game:
       game.phase = "finished";
     }
   }
-  return { game, played };
+  return { game, played, ...(failedThrow ? { failedThrow } : {}) };
 }
 
 export function houseMove<S extends TableSeat>(game: TrickTable<S> & { phase: Game["phase"] }): Card[] {
@@ -412,7 +558,9 @@ export function houseMove<S extends TableSeat>(game: TrickTable<S> & { phase: Ga
     cardPoints(a) - cardPoints(b) || strength(a, game.trump) - strength(b, game.trump) || a - b);
   if (game.phase === "bury") return hand.slice(0, 8);
   const opening = game.trick[0];
-  if (!opening) return [hand[0]];
+  if (!opening) return [hand.find(card => acceptsDirection(effectiveSuit(card, game.trump), game.competition?.direction))!];
+  const exposed = game.competition?.exposed[game.actor];
+  if (exposed?.length) return exposedFollow(hand, opening, game.trump, exposed);
   const suit = effectiveSuit(opening.cards[0], game.trump);
   const same = hand.filter((card) => effectiveSuit(card, game.trump) === suit);
   const other = hand.filter((card) => effectiveSuit(card, game.trump) !== suit);
@@ -426,7 +574,9 @@ export function publicView(game: Game) {
   return {
     ruleset: game.ruleset, trump: game.trump, dealer: game.dealer, levels: game.levels,
     actor: game.actor, phase: game.phase, handSizes: game.hands.map((hand) => hand.length),
-    trick: game.trick, tricks: game.tricks, attackingPoints: game.attackingPoints, result: game.result,
+    trick: game.trick, tricks: game.tricks, attackingPoints: game.competition ? game.result?.attackingPoints ?? game.attackingPoints +
+      penaltyAdjustment(game.competition, seat => seat % 2 === game.dealer % 2) : game.attackingPoints, result: game.result,
+    ...(game.competition ? { competition: game.competition } : {}),
   };
 }
 

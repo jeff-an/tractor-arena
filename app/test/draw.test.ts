@@ -92,9 +92,11 @@ test("draw capability negotiations preserve old invitations and public draw timi
   assert.equal(new URL(database!).hostname, "127.0.0.1");
   process.env.DATABASE_URL = database;
   process.env.ARENA_PROGRESSIVE_DRAW = "1";
+  process.env.ARENA_COMPETITION_PLAY = "1";
   const key = randomBytes(32);
   const pool = makePool();
   const store = new ArenaStore(pool, key);
+  const fixtures: string[] = [];
   let server = await startLocalServer(key);
   let old: Awaited<ReturnType<typeof startLocalServer>> | undefined;
   async function call<T>(base: string, path: string, token?: string, data?: object, status = 200): Promise<T> {
@@ -105,8 +107,9 @@ test("draw capability negotiations preserve old invitations and public draw timi
     assert.equal(response.status, status, JSON.stringify(payload));
     return payload as T;
   }
-  async function start(mixed = false, mode: "quick" | "friends" = "friends") {
+  async function start(mixed = false, mode: "quick" | "friends" = "friends", competitionPlay = false) {
     const room = await store.createInvite(mode);
+    fixtures.push(room.roomId);
     const path = "/v1/rooms/" + room.roomId;
     const joins: Join[] = [];
     for (let seat = 0; seat < (mode === "friends" ? 5 : 4); seat++) joins.push(await call<Join>(server.base,
@@ -114,10 +117,11 @@ test("draw capability negotiations preserve old invitations and public draw timi
     const view = (i: number) => call<View>(server.base, path + "/state", joins[i].seatToken);
     const checkId = (await view(0)).readyCheck!.id;
     for (const [i, join] of joins.entries()) await call(server.base, path + "/ready", join.seatToken,
-      !mixed || i !== 0 ? { checkId, progressiveDraw: true } : { checkId });
+      !mixed || i !== 0 ? { checkId, progressiveDraw: true, competitionPlay } : { checkId });
     return { path, room, joins, view };
   }
-  const closeFixture = (id: string) => pool.query("UPDATE arena.rooms SET status = 'closed', turn_deadline = NULL, game = NULL WHERE id = $1", [id]);
+  const closeFixture = (id: string) => pool.query(`UPDATE arena.rooms SET status = 'closed', ready_id = NULL,
+    ready_deadline = NULL, turn_deadline = NULL, game = NULL WHERE id = $1 AND status !~ '(^|-)finished$'`, [id]);
 
   try {
     const previous = process.env.ARENA_TEST_PREVIOUS_SERVER;
@@ -125,16 +129,18 @@ test("draw capability negotiations preserve old invitations and public draw timi
       old = await startLocalServer(key, previous);
       // The old handlers ignore the new ready field. Its existing invite can be used on the new release.
       const oldRoom = await store.createInvite("friends");
+      fixtures.push(oldRoom.roomId);
       const oldPath = "/v1/rooms/" + oldRoom.roomId;
       const joins: Join[] = [];
       for (let i = 0; i < 5; i++) joins.push(await call<Join>(old.base, "/v1/rooms/join", undefined,
         { invite: oldRoom.invite, joinId: randomUUID(), agentId: "old-draw-test-" + i }));
       const checkId = (await call<View>(old.base, oldPath + "/state", joins[0].seatToken)).readyCheck!.id;
-      await call(old.base, oldPath + "/ready", joins[0].seatToken, { checkId, progressiveDraw: true });
-      for (const join of joins.slice(1)) await call(server.base, oldPath + "/ready", join.seatToken, { checkId, progressiveDraw: true });
+      await call(old.base, oldPath + "/ready", joins[0].seatToken, { checkId, progressiveDraw: true, competitionPlay: true });
+      for (const join of joins.slice(1)) await call(server.base, oldPath + "/ready", join.seatToken,
+        { checkId, progressiveDraw: true, competitionPlay: true });
       const legacy = await call<View>(old.base, oldPath + "/state", joins[0].seatToken);
-      assert.equal(legacy.game?.ruleset, "tractor-5p-friends-quick-v1");
-      assert.ok(!legacy.game || !("draw" in legacy.game));
+      assert.ok(legacy.game && ["tractor-5p-friends-quick-v1", "tractor-5p-friends-quick-v2"].includes(legacy.game.ruleset));
+      assert.ok(!("competitionRules" in legacy.game));
       await closeFixture(oldRoom.roomId);
       await old.stop();
     }
@@ -200,14 +206,16 @@ test("draw capability negotiations preserve old invitations and public draw timi
     }
     assert.ok(timedOutDraw);
 
-    const four = await start(false, "quick");
+    const four = await start(false, "quick", true);
     const firstFour = await four.view(0);
     assert.equal(firstFour.game?.ruleset, "tractor-4p-quick-v2");
-    assert.ok(firstFour.game?.phase === "declare" && firstFour.game.draw?.drawn === 1);
+    assert.ok(firstFour.game?.phase === "declare" && firstFour.game.draw?.drawn === 1 &&
+      "competitionRules" in firstFour.game && firstFour.game.competitionRules);
     await closeFixture(four.room.roomId);
   } finally {
     await old?.stop();
     await server.stop();
+    for (const id of fixtures) await closeFixture(id);
     await pool.end();
   }
 });

@@ -240,7 +240,6 @@ function frontierChart(entries, measurements, colors, metric, playUnit, lifetime
         notes)),
     element("div", { class: "frontier-footer" },
       element("span", {}, element("span", { class: "frontier-line-key", "aria-hidden": "true" }), "Pareto frontier"),
-      ...(isCost ? [] : [element("span", {}, "60s turn clock")]),
       element("a", { class: "model-chart-method", href: "/methodology#ratings" }, "How ratings work")));
   function draw(nextWidth) {
     if (nextWidth < 60) return;

@@ -6,7 +6,8 @@
   "properties": {
     "submissionId": { "type": "string", "format": "uuid" },
     "turnVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
-    "type": { "enum": ["play", "extend", "declare", "pass", "call-friend"] },
+    "type": { "enum": ["play", "extend", "declare", "pass", "call-friend", "rule"] },
+    "option": { "type": "integer", "minimum": 0, "maximum": 32 },
     "face": { "type": "string", "pattern": "^(?:[2-9JQKA]|10)[CDHS]$" },
     "occurrence": { "enum": [1, 2] },
     "cards": {
@@ -29,6 +30,10 @@
     {
       "if": { "properties": { "type": { "const": "call-friend" } } },
       "then": { "required": ["face", "occurrence"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "rule" } } },
+      "then": { "required": ["option"] }
     }
   ]
 }

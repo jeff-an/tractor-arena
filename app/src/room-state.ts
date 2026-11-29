@@ -4,13 +4,15 @@ import { applyFriendsAction, chooseFriendsAction, friendsRuleset, FRIENDS_SEATS,
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
 import { applyMatchAction, chooseMatchAction, FULL_DRAW_RULESET, matchSeatView, QUICK_DRAW_RULESET } from "./full-match.js";
 import type { FullMatch } from "./full-match.js";
-import { FULL_RULESET, houseMove, InvalidMove, playCards, seatView, SEATS } from "./game.js";
-import type { Game, TableSeat } from "./game.js";
+import { defaultRuling, FULL_RULESET, houseMove, InvalidMove, playCards, seatView, SEATS } from "./game.js";
+import type { FailedThrow, Game, TableSeat } from "./game.js";
 
 export const TURN_MS = 60_000;
 export const READY_MS = 60_000;
 export const IP_SEAT_LIMIT = 5;
 const CHIP_MS = 30_000;
+const LEAD_MS = 20_000;
+const FOLLOW_MS = 10_000;
 
 export class ArenaError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -44,6 +46,7 @@ export type Member = {
   ready_id: string | null;
   game_seat: TableSeat | null;
   draw_ready_id?: string | null;
+  competition_ready_id?: string | null;
   chips: number;
   forfeited: boolean;
 };
@@ -80,7 +83,14 @@ export const isFullState = (game: RoomState): game is FullMatch => "active" in g
   [FULL_RULESET, FULL_DRAW_RULESET, QUICK_DRAW_RULESET].includes(game.ruleset);
 export const activeTurn = (game: RoomState) => "active" in game ? game.active : game;
 export const isDrawTurn = (turn: ReturnType<typeof activeTurn>) => turn.phase === "declare" && Boolean(turn.draw);
-export const turnMs = (game: RoomState) => isDrawTurn(activeTurn(game)) ? DRAW_MS : TURN_MS;
+export function turnMs(game: RoomState): number {
+  const turn = activeTurn(game);
+  if (isDrawTurn(turn)) return DRAW_MS;
+  if (turn.phase === "play" && turn.competition) return turn.competition.ruling || turn.trick.length ? FOLLOW_MS : LEAD_MS;
+  return TURN_MS;
+}
+export const canExtendTurn = (turn: ReturnType<typeof activeTurn>) =>
+  !isDrawTurn(turn) && !(turn.phase === "play" && turn.competition);
 export const drawClock = (game: RoomState, deadline: Date | null) => deadline && isDrawTurn(activeTurn(game))
   ? { drawClock: { startedAt: after(deadline, -DRAW_MS), deadline } } : {};
 
@@ -112,15 +122,18 @@ function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "playe
     ...(drawForfeit ? { forfeited: true } : {}) } : undefined;
   let game: RoomState;
   let played: number[] | undefined;
+  let failedThrow: FailedThrow | undefined;
   if (isFriendsState(current)) {
     const result = applyFriendsAction(current, current.active.actor, action, timing);
     game = result.match;
     played = result.played;
+    failedThrow = result.failedThrow;
   } else if (isFullState(current)) {
     if (action.type === "call-friend") throw new InvalidMove("This room does not use a friend call.");
     const result = applyMatchAction(current, current.active.actor, action, timing);
     game = result.match;
     played = result.played;
+    failedThrow = result.failedThrow;
   } else {
     if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
     ({ game, played } = playCards(current, current.actor, action.cards));
@@ -135,6 +148,8 @@ function play(room: RoomSnapshot, now: Date, action: FriendsAction, kind: "playe
     payload: {
       actor, requested: "cards" in action ? action.cards : [], played, state: game, deadline,
       ...("active" in game ? { action: action.type } : {}),
+      ...(action.type === "rule" ? { option: action.option } : {}),
+      ...(failedThrow ? { failedThrow } : {}),
       ...(timing ? { drawTiming: timing } : {}),
       ...(action.type === "call-friend" ? { friend: { face: action.face, occurrence: action.occurrence } } : {}),
     },
@@ -146,7 +161,7 @@ export function planAction(room: RoomSnapshot, seat: Member, action: Action, now
   if (!active || !room.turn_deadline || room.version !== action.turnVersion || room.turn_deadline <= now ||
       seat.game_seat !== active.actor || seat.forfeited) throw new ArenaError(409, "This turn is inactive.");
   if (action.type !== "extend") return play(room, now, action, "played");
-  if (isDrawTurn(active) || room.extended || seat.chips < 1) throw new ArenaError(409, "No time chip is available.");
+  if (!canExtendTurn(active) || room.extended || seat.chips < 1) throw new ArenaError(409, "No time chip is available.");
   const changedSeat = { ...seat, chips: seat.chips - 1 };
   const deadline = after(room.turn_deadline, CHIP_MS);
   return {
@@ -164,6 +179,8 @@ export function planTimeout(room: RoomSnapshot, now: Date): TurnUpdate | undefin
   const seat = room.seats.find((member) => member.game_seat === actor)!;
   const game = room.game;
   const turn = activeTurn(game);
+  const ruling = turn.phase === "play" && turn.competition?.ruling;
+  if (ruling) return play(room, now, defaultRuling(ruling), "timeout");
   if (turn.phase === "declare" && turn.draw && !seat.forfeited) {
     const previous = turn.draw.decisions.filter(decision => decision.seat === actor).slice(-3);
     const drawForfeit = previous.length === 3 && previous.every(decision => decision.timedOut);

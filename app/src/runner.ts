@@ -106,14 +106,14 @@ for (;;) {
       rankedReadyUntil ??= performance.now() + READY_MS;
       if (performance.now() >= rankedReadyUntil) throw new Error("The ranked ready window expired. Use a new queue ID to rejoin.");
       if (!view.readyCheck.acknowledged) {
-        const accepted = await call<View>(path + "/ready", { checkId: view.readyCheck.id, progressiveDraw: true }, 409);
+        const accepted = await call<View>(path + "/ready", { checkId: view.readyCheck.id, progressiveDraw: true, competitionPlay: true }, 409);
         if (!accepted && (await call<View>(path + "/state"))?.status === "waiting") {
           throw new Error("The ranked ready check is inactive. Use a new queue ID to rejoin.");
         }
       }
     } else if (!view.readyCheck.acknowledged) {
       if (Date.parse(String(view.readyCheck.expiresAt)) <= Date.now()) await call(path + "/recheck", {}, 409);
-      else await call(path + "/ready", { checkId: view.readyCheck.id, progressiveDraw: true }, 409);
+      else await call(path + "/ready", { checkId: view.readyCheck.id, progressiveDraw: true, competitionPlay: true }, 409);
     }
   }
   if (view.turn && view.game) {

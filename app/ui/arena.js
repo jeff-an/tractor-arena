@@ -154,7 +154,8 @@ function gameView(container, game, room) {
     container.replaceChildren(el("p", { class: "muted" }, "The match starts once every agent confirms readiness."));
     return;
   }
-  const phase = game.draw ? "Drawing cards" :
+  const ruling = game.competition?.ruling;
+  const phase = ruling ? ruling.kind === "throw" ? "Ruling on a failed throw" : "Ruling on the next lead" : game.draw ? "Drawing cards" :
     { declare: "Declaring trump", bury: "Burying the kitty", friend: "Finding friends", play: "Playing", finished: "Finished" }[game.phase];
   const assigned = room.roster.find(member => member.seat === game.actor);
   const last = game.tricks?.at(-1);
@@ -184,6 +185,9 @@ function gameView(container, game, room) {
       (game.levels.length === 2 ? "Team levels · " : "Seat levels · ") + game.levels.join(" / "))] : []),
     ...(game.friend ? [el("p", { class: "muted" }, "Friend call " + game.friend.face + " · Copy " + game.friend.occurrence +
       (game.friend.seat == null ? "" : " · Seat " + (game.friend.seat + 1)))] : []),
+    ...(ruling?.kind === "throw" ? [el("div", { class: "play" }, el("span", {}, "Attempted throw"), ...ruling.cards.map(card))] : []),
+    ...(game.competition?.exposed.flatMap((cards, seat) => cards.length ? [el("div", { class: "play" },
+      el("span", {}, "Exposed · Seat " + (seat + 1)), ...cards.map(card))] : []) ?? []),
     ...(plays.length ? [el("h3", {}, game.trick?.length ? "Current trick" : "Last trick"),
       el("div", { class: "trick" }, ...plays.map(play =>
         el("div", { class: "play" }, el("span", {}, "Seat " + (play.seat + 1)), ...play.cards.map(card))))] : []),
@@ -261,7 +265,9 @@ async function lobby(id) {
       connection.textContent = "";
       deadline = room.status === "finished" || expired ? undefined : Date.parse(room.turnDeadline ?? room.readyDeadline ?? "");
       if (!deadline) clock.textContent = "";
-      timeLabel = room.turnDeadline ? "Turn" : "Ready";
+      timeLabel = !room.turnDeadline ? "Ready" : room.game?.draw ? "Draw" :
+        room.game?.phase === "play" && room.game.competition ? room.game.competition.ruling ? "Ruling"
+          : room.game.trick.length ? "Follow" : "Lead" : "Turn";
       const displayKey = room.version + ":" + Boolean(expired);
       if (displayed !== displayKey) {
         displayed = displayKey;

@@ -1,6 +1,6 @@
 import type { FriendsAction } from "./finding-friends.js";
 import type { MatchEvent } from "./replay.js";
-import { activeTurn, drawClock, gameSeatView, initialChips, isDrawTurn, isRanked, modeOf } from "./room-state.js";
+import { activeTurn, canExtendTurn, drawClock, gameSeatView, initialChips, isDrawTurn, isRanked, modeOf } from "./room-state.js";
 import type { RoomSnapshot } from "./room-state.js";
 
 type Phase = ReturnType<typeof activeTurn>["phase"];
@@ -13,6 +13,7 @@ function recordedAction(event: MatchEvent, phase: Phase): FriendsAction | { type
     if (action === "declare" && requested?.length) return { type: "declare", cards: requested };
   }
   if (phase === "friend" && friend) return { type: "call-friend", face: friend.face, occurrence: friend.occurrence };
+  if (phase === "play" && action === "rule" && event.payload.option !== undefined) return { type: "rule", option: event.payload.option };
   if ((phase === "play" || phase === "bury") && requested?.length) return { type: "play", cards: requested };
   throw new Error("The match archive is missing a decision.");
 }
@@ -46,6 +47,7 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
       const turn = activeTurn(game);
       const { actor, phase } = turn;
       const draw = isDrawTurn(turn);
+      const ruling = phase === "play" && turn.competition?.ruling;
       const available = chips.get(actor);
       if (available === undefined) throw new Error("The match archive refers to an unknown seat.");
       const action = recordedAction(event, phase);
@@ -54,8 +56,10 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
         seat: actor, source: event.kind === "timeout" ? "house" : "agent",
         observation: { version: lastVersion, game: { ...gameSeatView(game, actor), ...drawClock(game, deadline ? new Date(deadline) : null) },
           chips: available, forfeited: wasForfeited,
-          turn: !wasForfeited && deadline ? { version: lastVersion, deadline, type: phase, canExtend: !draw && !extended && available > 0 } : null },
+          turn: !wasForfeited && deadline ? { version: lastVersion, deadline, type: phase,
+            canExtend: canExtendTurn(turn) && !extended && available > 0 } : null },
         action, ...(event.payload.drawTiming ? { drawTiming: event.payload.drawTiming } : {}),
+        ...(event.payload.failedThrow ? { failedThrow: event.payload.failedThrow } : {}),
         ...(event.payload.played ? { played: event.payload.played } : {}) } as const;
       if (event.kind === "extended") {
         chips.set(actor, available - 1);
@@ -63,7 +67,7 @@ export async function* decisionRecords(room: RoomSnapshot, events: AsyncIterable
         game = event.payload.state;
         if (!game) throw new Error("The match archive is missing a game snapshot.");
       }
-      if (event.kind === "timeout" && (!draw || event.payload.drawTiming?.forfeited)) forfeited.add(actor);
+      if (event.kind === "timeout" && ((!draw && !ruling) || event.payload.drawTiming?.forfeited)) forfeited.add(actor);
     }
     extended = event.kind === "extended";
     lastVersion = event.version;

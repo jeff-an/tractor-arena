@@ -3,7 +3,7 @@ import { drawBids } from "./draw.js";
 import type { Play, TableSeat, Trump } from "./game.js";
 import { FRIENDS_SEATS } from "./finding-friends.js";
 import type { FriendsAction } from "./finding-friends.js";
-import { gatewayChoice } from "./gateway-model.js";
+import { cachedRules, gatewayChoice, serializeObservation } from "./gateway-model.js";
 import type { gameSeatView } from "./room-state.js";
 
 type View = ReturnType<typeof gameSeatView>;
@@ -60,6 +60,22 @@ export function modelOptions(view: View, reference: FriendsAction): FriendsActio
     add({ type: "play", cards: [...low].sort((a, b) => cardPoints(b) - cardPoints(a)).slice(0, 8) });
   } else if (view.phase === "play" && reference.type === "play") {
     playOptions(view, hand, held, reference.cards, cards => add({ type: "play", cards }), () => options.length >= MAX_OPTIONS);
+    if (view.competition) {
+      const seats = view.handSizes.length === 5 ? FRIENDS_SEATS : SEATS;
+      return options.filter(option => {
+        if (option.type !== "play") return false;
+        try {
+          playTrick({ actor: view.actor, hands: seats.map(seat => seat === view.actor ? hand : []),
+            trump: view.trump, trick: [...view.trick], competition: structuredClone(view.competition) }, seats, option.cards);
+          return true;
+        } catch (error) {
+          if (error instanceof InvalidMove) return false;
+          throw error;
+        }
+      });
+    }
+  } else if (view.phase === "play" && view.competition?.ruling) {
+    for (const option of view.competition.ruling.options.keys()) add({ type: "rule", option });
   }
   return options;
 }
@@ -141,12 +157,15 @@ export class ModelAgent {
   private forcedMoves = 0;
   private fallbackMoves = 0;
   private differentMoves = 0;
+  private cachedInputTokens = 0;
+  private inputTokens = 0;
 
   constructor(readonly model: string, private readonly key: string) {}
 
   stats() {
     return { model: this.model, modelMoves: this.modelMoves, forcedMoves: this.forcedMoves,
-      fallbackMoves: this.fallbackMoves, differentMoves: this.differentMoves };
+      fallbackMoves: this.fallbackMoves, differentMoves: this.differentMoves,
+      inputTokens: this.inputTokens, cachedInputTokens: this.cachedInputTokens };
   }
 
   async choose(view: View, reference: FriendsAction, deadline: number): Promise<FriendsAction> {
@@ -155,7 +174,7 @@ export class ModelAgent {
       this.forcedMoves++;
       return reference;
     }
-    const timeout = Math.min(MAX_REQUEST_MS, deadline - Date.now() - 2500);
+    const timeout = Math.min(MAX_REQUEST_MS, deadline - Date.now() - 1000);
     if (timeout > 0) {
       try {
         const { hand, ...visible } = view;
@@ -164,14 +183,14 @@ export class ModelAgent {
         const rules = "Play Sheng Ji (Tractor). Select a zero-indexed option from the legal actions. " +
           "A pair uses identical cards and a tractor uses consecutive pairs. Fives, tens and kings score 5, 10 and 10. " +
           "Attackers collect trick points and win at 80 or more. Opposite seats partner in four-player play. " +
-          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards." +
-          (view.phase === "declare" && view.draw ? " During the draw, you see only the cards you have drawn so far. " +
-            "You may declare now or pass to keep drawing. The draw decisions show other seats' public bids and elapsed time." : "");
+          "In five-player play the friend call identifies the dealer's partner. Use the table state and your own cards.";
         const input = { position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
           options: options.map(describe) };
         const signal = AbortSignal.timeout(timeout);
         if (this.model.includes("/")) {
-          const { index } = await gatewayChoice(this.model, this.key, rules, input, signal);
+          const { index, cachedInputTokens, inputTokens } = await gatewayChoice(this.model, this.key, rules, input, signal);
+          this.cachedInputTokens += cachedInputTokens ?? 0;
+          this.inputTokens += inputTokens ?? 0;
           if (options[index]) return this.selected(options, index);
         } else {
           const index = await this.openAIChoice(rules, input, signal);
@@ -191,7 +210,7 @@ export class ModelAgent {
     return options[index];
   }
 
-  private async openAIChoice(rules: string, input: object, signal: AbortSignal): Promise<number> {
+  private async openAIChoice(rules: string, input: Parameters<typeof serializeObservation>[0], signal: AbortSignal): Promise<number> {
     const reasoning = this.model.startsWith("gpt-6") ? { effort: "low" }
       : /^gpt-5-(mini|nano)(-|$)/.test(this.model) ? { effort: "minimal" } : undefined;
     const response = await fetch("https://api.openai.com/v1/responses", {
@@ -199,7 +218,7 @@ export class ModelAgent {
       headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
       body: JSON.stringify({
         model: this.model, store: false, max_output_tokens: this.model.startsWith("gpt-6") ? 2_048 : 256,
-        ...(reasoning ? { reasoning } : {}), instructions: rules, input: JSON.stringify(input),
+        ...(reasoning ? { reasoning } : {}), instructions: cachedRules(rules), input: serializeObservation(input),
         text: { format: { type: "json_schema", name: "tractor_action", strict: true,
           schema: { type: "object", properties: { option: { type: "integer" } },
             required: ["option"], additionalProperties: false } } },
@@ -209,7 +228,10 @@ export class ModelAgent {
       await response.body?.cancel();
       return -1;
     }
-    const payload = await response.json() as { status?: string; output?: { content?: { type: string; text?: string }[] }[] };
+    const payload = await response.json() as { status?: string; output?: { content?: { type: string; text?: string }[] }[];
+      usage?: { input_tokens?: number; input_tokens_details?: { cached_tokens?: number } } };
+    this.inputTokens += payload.usage?.input_tokens ?? 0;
+    this.cachedInputTokens += payload.usage?.input_tokens_details?.cached_tokens ?? 0;
     const output = payload.output?.flatMap(entry => entry.content ?? []).find(entry => entry.type === "output_text")?.text;
     const index: unknown = output ? JSON.parse(output).option : null;
     return payload.status === "completed" && typeof index === "number" && Number.isSafeInteger(index) ? index : -1;

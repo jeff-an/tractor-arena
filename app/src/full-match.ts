@@ -2,10 +2,11 @@ import { randomBytes } from "node:crypto";
 import { advanceDraw, beginDraw, drawBids, drawnHand, drawView, turnOverKitty } from "./draw.js";
 import type { DrawBidView, DrawDecision, DrawProgress, DrawTiming } from "./draw.js";
 import {
-  cardFace, deal, faceRank, FULL_RULESET, houseMove, InvalidMove, playCards, playerHands, prepareDeal, printedSuit, RULESET,
+  cardFace, deal, defaultRuling, faceRank, FULL_RULESET, houseMove, InvalidMove, newCompetition, playCards, playerHands,
+  prepareDeal, printedSuit, ruleTrick, RULESET,
   publicView, randomSource, SEATS, shuffleDeck,
 } from "./game.js";
-import type { Game, Level, Result, Seat, Suit, TableSeat, Trump } from "./game.js";
+import type { FailedThrow, Game, Level, Result, RuleAction, Seat, Suit, TableSeat, Trump } from "./game.js";
 
 type Bid<S extends TableSeat> = { seat: S; cards: number[]; suit: Suit };
 export const FULL_DRAW_RULESET = "tractor-4p-full-v2";
@@ -34,12 +35,14 @@ export type FullMatch = {
   result: { winningTeam: 0 | 1; placements: Placement[] } | null;
   drawDecisions?: DrawDecision<Seat>[];
   revealedKitty?: number[];
+  competitionRules?: true;
 };
 
 export type MatchAction =
   | { type: "pass" }
   | { type: "declare"; cards: number[] }
-  | { type: "play"; cards: number[] };
+  | { type: "play"; cards: number[] }
+  | RuleAction;
 
 const teamOf = (seat: Seat): 0 | 1 => seat % 2 === 0 ? 0 : 1;
 const nextSeat = (seat: Seat, offset = 1) => SEATS[(seat + offset) % 4];
@@ -58,20 +61,22 @@ function startDeal(
   return progressive ? beginDraw(round, dealer) : round;
 }
 
-export function newFullMatch(seed = randomBytes(32).toString("hex"), progressive = false): FullMatch {
+export function newFullMatch(seed = randomBytes(32).toString("hex"), progressive = false, competition = false): FullMatch {
   const levels: FullMatch["levels"] = ["2", "2"];
   const firstSeat = SEATS[randomSource(seed + ":first-seat")(4)];
   return { ruleset: progressive ? FULL_DRAW_RULESET : FULL_RULESET, seed, levels, deals: [],
-    active: startDeal(seed, levels, 1, firstSeat, 0, progressive), result: null };
+    active: startDeal(seed, levels, 1, firstSeat, 0, progressive), result: null,
+    ...(competition ? { competitionRules: true } : {}) };
 }
 
-export function newQuickDraw(seed = randomBytes(32).toString("hex")): FullMatch {
+export function newQuickDraw(seed = randomBytes(32).toString("hex"), competition = false): FullMatch {
   const { dealer, levels } = deal(seed);
-  return { ruleset: QUICK_DRAW_RULESET, seed, levels, deals: [], active: startDeal(seed, levels, 1, dealer, 0, true), result: null };
+  return { ruleset: QUICK_DRAW_RULESET, seed, levels, deals: [], active: startDeal(seed, levels, 1, dealer, 0, true), result: null,
+    ...(competition ? { competitionRules: true } : {}) };
 }
 
 export function declareTrump<S extends TableSeat>(round: Declaration<S>, hand: number[], action: MatchAction): Bid<S> | null {
-  if (action.type === "play") throw new InvalidMove("You must declare trump or pass.");
+  if (action.type !== "pass" && action.type !== "declare") throw new InvalidMove("You must declare trump or pass.");
   if (action.type === "pass") return round.bid;
   const cards = [...action.cards].sort((a, b) => a - b);
   const suit = cards.length ? printedSuit(cards[0]) : null;
@@ -102,6 +107,7 @@ function declare(match: FullMatch, round: Declaration, action: MatchAction, timi
   const trump: Trump = round.level === "Joker" ? { level: round.level, suit: null }
     : { level: round.level, suit: bid?.suit ?? printedSuit(turned.at(-1)!)! };
   const game = prepareDeal(singleRound ? RULESET : FULL_RULESET, round.seed, round.deck, dealer, trump, match.levels);
+  if (match.competitionRules) game.competition = newCompetition(SEATS);
   if (progress) {
     game.hands = SEATS.map(seat => drawnHand(progress, seat, SEATS));
     game.hands[dealer].push(...round.deck.slice(100));
@@ -115,12 +121,17 @@ function declare(match: FullMatch, round: Declaration, action: MatchAction, timi
 
 export function applyMatchAction(
   match: FullMatch, seat: Seat, action: MatchAction, timing?: DrawTiming,
-): { match: FullMatch; played?: number[] } {
+): { match: FullMatch; played?: number[]; failedThrow?: FailedThrow } {
   if (match.result || seat !== match.active.actor) throw new InvalidMove("This seat has no pending turn.");
   if (match.active.phase === "declare") return { match: declare(match, match.active, action, timing) };
+  if (action.type === "rule" && match.active.phase === "play") {
+    const active = structuredClone(match.active);
+    const { played } = ruleTrick(active, SEATS, action.option);
+    return { match: { ...match, active }, played };
+  }
   if (action.type !== "play") throw new InvalidMove("Submit the cards to play.");
-  const { game, played } = playCards(match.active, seat, action.cards);
-  if (!game.result) return { match: { ...match, active: game }, played };
+  const { game, played, failedThrow } = playCards(match.active, seat, action.cards);
+  if (!game.result) return { match: { ...match, active: game }, played, ...(failedThrow ? { failedThrow } : {}) };
 
   const levels = game.result.finalLevels;
   const deals = [...match.deals, { deal: match.deals.length + 1, dealer: game.dealer, trump: game.trump, result: game.result }];
@@ -143,6 +154,7 @@ export function matchPublicView(match: FullMatch) {
   const round = match.active;
   const progress = { ruleset: match.ruleset, deal: match.result ? match.deals.length : match.deals.length + 1,
     levels: match.levels, completedDeals: match.deals, matchResult: match.result,
+    ...(match.competitionRules ? { competitionRules: true } : {}),
     ...(match.drawDecisions ? { drawDecisions: match.drawDecisions } : {}),
     ...(match.revealedKitty ? { revealedKitty: match.revealedKitty } : {}) };
   if (round.phase === "declare") {
@@ -174,9 +186,10 @@ export function chooseDeclaration(view: Omit<DrawBidView, "draw" | "hand"> & { h
 
 export function chooseMatchAction(view: ReturnType<typeof matchSeatView>): MatchAction {
   if (view.phase === "declare") return chooseDeclaration(view);
+  if (view.competition?.ruling) return defaultRuling(view.competition.ruling);
   return {
     type: "play",
-    cards: houseMove({ actor: view.actor, phase: view.phase, trump: view.trump, trick: view.trick,
+    cards: houseMove({ actor: view.actor, phase: view.phase, trump: view.trump, trick: view.trick, competition: view.competition,
       hands: SEATS.map((seat) => seat === view.seat ? view.hand.map(({ id }) => id) : []) }),
   };
 }

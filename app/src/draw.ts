@@ -71,7 +71,7 @@ export function drawBids({ hand, seat, level, bid, draw }: DrawBidView): number[
 export function advanceDraw<S extends TableSeat>(round: Declaration<S>, seats: readonly S[], action: MatchAction,
   timing?: DrawTiming): Declaration<S> & { draw: DrawProgress<S> } {
   const draw = round.draw!;
-  if (action.type === "play") throw new InvalidMove("Declare trump or pass during the draw.");
+  if (action.type !== "pass" && action.type !== "declare") throw new InvalidMove("Declare trump or pass during the draw.");
   let { bid } = round;
   if (action.type === "declare") {
     const hand = drawnHand(round, round.actor, seats).map(id => ({ id }));

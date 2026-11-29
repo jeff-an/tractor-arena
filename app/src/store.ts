@@ -15,7 +15,7 @@ import { MaintenanceJournal, unavailableDuringMaintenance } from "./maintenance-
 import { clock, closeLobby, event, lockLobbyIp, requireSeatCapacity, saveReceipt, saveTurn, snapshotColumns } from "./room-postgres.js";
 import type { StoredReceipt } from "./room-postgres.js";
 import {
-  activeTurn, after, ArenaError, drawClock, gameSeatView, hashToken, initialChips, isDrawTurn, isRanked, modeOf, planAction, planTimeout,
+  activeTurn, after, ArenaError, canExtendTurn, drawClock, gameSeatView, hashToken, initialChips, isRanked, modeOf, planAction, planTimeout,
   PLAYING_STATUSES, READY_MS, requireMember, requireRoom, roomStatus, statusFor, tableSeats, turnMs, turnReceipt, WAITING_STATUSES,
 } from "./room-state.js";
 import type { Action, Member, Receipt, Room, RoomMode, RoomSnapshot } from "./room-state.js";
@@ -169,7 +169,7 @@ export class ArenaStore {
     });
   }
 
-  async ack(id: string, token: string, checkId: string, drawCapable = false): Promise<void> {
+  async ack(id: string, token: string, checkId: string, drawCapable = false, competitionCapable = false): Promise<void> {
     await this.requireLobby();
     const started = await transaction(this.pool, async (client): Promise<RoomSnapshot | undefined> => {
       const room = await roomForUpdate(client, id);
@@ -182,7 +182,10 @@ export class ArenaStore {
         throw new ArenaError(409, "The ready check is inactive.");
       }
       if (seat.ready_id === checkId) return;
-      if (drawCapable) {
+      if (competitionCapable && drawCapable) {
+        await client.query("UPDATE arena.seats SET ready_id = $3, draw_ready_id = $3, competition_ready_id = $3 WHERE room_id = $1 AND slot = $2",
+          [id, seat.slot, checkId]);
+      } else if (drawCapable) {
         await client.query("UPDATE arena.seats SET ready_id = $3, draw_ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
       } else {
         await client.query("UPDATE arena.seats SET ready_id = $3 WHERE room_id = $1 AND slot = $2", [id, seat.slot, checkId]);
@@ -195,8 +198,11 @@ export class ArenaStore {
       }
       const progressive = process.env.ARENA_PROGRESSIVE_DRAW === "1" && drawCapable &&
         seats.every(member => member.slot === seat.slot || member.draw_ready_id === checkId);
-      const game = mode === "quick" ? progressive ? newQuickDraw() : deal()
-        : mode === "full" ? newFullMatch(undefined, progressive) : newFriendsMatch(mode === "friends-full", undefined, progressive);
+      const competition = process.env.ARENA_COMPETITION_PLAY === "1" && progressive && competitionCapable &&
+        seats.every(member => member.slot === seat.slot || member.competition_ready_id === checkId);
+      const game = mode === "quick" ? progressive ? newQuickDraw(undefined, competition) : deal()
+        : mode === "full" ? newFullMatch(undefined, progressive, competition)
+          : newFriendsMatch(mode === "friends-full", undefined, progressive, competition);
       const deadline = after(now, turnMs(game));
       const status = statusFor(mode, "playing", isRanked(room));
       const assignment = shuffled(seats, randomSource(game.seed + ":seats"));
@@ -276,7 +282,7 @@ export class ArenaStore {
       readyCheck: room.ready_id ? { id: room.ready_id, expiresAt: room.ready_deadline, acknowledged: member.ready_id === room.ready_id } : null,
       turn: active && room.turn_deadline && active.actor === member.game_seat && !member.forfeited
         ? { version: room.version, deadline: room.turn_deadline, type: active.phase,
-          canExtend: !isDrawTurn(active) && !room.extended && member.chips > 0 }
+          canExtend: canExtendTurn(active) && !room.extended && member.chips > 0 }
         : null,
       game: room.game && member.game_seat !== null
         ? { ...gameSeatView(room.game, member.game_seat), ...drawClock(room.game, room.turn_deadline) }

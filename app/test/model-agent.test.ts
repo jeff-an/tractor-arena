@@ -64,5 +64,6 @@ test("runner applies a model-selected move and falls back if the provider return
   assert.deepEqual(await model.choose(view, reference, Date.now() + 30_000), reference);
   assert.deepEqual(await model.choose(view, reference, Date.now()), reference);
   assert.equal(mock.mock.callCount(), 2);
-  assert.deepEqual(model.stats(), { model: "local-model-test", modelMoves: 1, forcedMoves: 0, fallbackMoves: 2, differentMoves: 1 });
+  assert.deepEqual(model.stats(), { model: "local-model-test", modelMoves: 1, forcedMoves: 0, fallbackMoves: 2, differentMoves: 1,
+    inputTokens: 0, cachedInputTokens: 0 });
 });

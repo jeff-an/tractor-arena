@@ -1,22 +1,24 @@
 import { createHash } from "node:crypto";
 import { applyFriendsAction, chooseFriendsAction, friendsSeatView, isFriendsView, newFriendsMatch, FRIENDS_SEATS } from "./finding-friends.js";
 import type { FriendsAction, FriendsMatch } from "./finding-friends.js";
-import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch } from "./full-match.js";
+import { applyMatchAction, chooseMatchAction, matchSeatView, newFullMatch, newQuickDraw } from "./full-match.js";
 import type { FullMatch } from "./full-match.js";
+import type { DrawTiming } from "./draw.js";
 import { cardFace, randomSource, SEATS, shuffled } from "./game.js";
-import { VARIANT_BENCHMARK_MODELS } from "./gateway-model.js";
+import { VARIANT_BENCHMARK_MODELS, VARIANT_BENCHMARK_VERSION } from "./gateway-model.js";
 import { modelOptions } from "./model-agent.js";
-import { rankEntries } from "./model-benchmark.js";
-import type { ModelBoard } from "./model-benchmark.js";
+import { rankEntries, schedule, validCampaign } from "./model-benchmark.js";
+import type { BenchmarkOutcome, ModelBoard } from "./model-benchmark.js";
 import { ratingChanges, START_RATING } from "./rating.js";
-import { isFriendsState } from "./room-state.js";
+import { activeTurn, isDrawTurn, isFriendsState, turnMs } from "./room-state.js";
 import type { RoomMode } from "./room-state.js";
 
 export const PILOT_PROTOCOLS = {
+  quick: "tractor-model-quick-competition-v1",
   full: "tractor-model-full-v1",
   friends: "tractor-model-friends-v1",
   "friends-full": "tractor-model-friends-full-v1",
-} as const satisfies Record<Exclude<RoomMode, "quick">, string>;
+} as const satisfies Record<RoomMode, string>;
 export type PilotMode = keyof typeof PILOT_PROTOCOLS;
 export const FRIENDS_CLAUDE_PROTOCOL = "tractor-model-friends-v2";
 export const FRIENDS_CROSSOVER_PROTOCOL = "tractor-model-friends-v3";
@@ -25,8 +27,8 @@ export const FRIENDS_PROTOCOLS = [PILOT_PROTOCOLS.friends, FRIENDS_CLAUDE_PROTOC
   FRIENDS_CROSSOVER_PROTOCOL, FRIENDS_BALANCED_PROTOCOL];
 type Match = FullMatch | FriendsMatch;
 type Sample = { cost: number; ms: number; turns: number };
-type PilotPlay = { picks: number[]; measurements: Sample[] };
-export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[] };
+type PilotPlay = { picks: number[]; measurements: Sample[]; turnDurationsMs?: number[] };
+export type PilotRecord = { protocol: string; seed: string; matches: PilotPlay[]; competition?: true };
 const roster = ["openai/gpt-6-luna", "openai/gpt-6.2-sol", "google/gemini-4-carbon",
   "google/gemini-4-hydrogen", "openai/gpt-6.2-astra"];
 const claudeRoster = ["anthropic/claude-opus-5.5", "anthropic/claude-fable-5.2",
@@ -41,6 +43,12 @@ export function pilotMode(protocol: string): PilotMode | undefined {
 }
 
 export function pilotSchedule(mode: PilotMode, seed: string, count: number, protocol: string = PILOT_PROTOCOLS[mode]) {
+  if (mode === "quick") {
+    if (protocol !== PILOT_PROTOCOLS.quick || !/^[a-f0-9]{64}$/.test(seed) || !validCampaign(VARIANT_BENCHMARK_VERSION, count)) {
+      throw new Error("Four-player competition rounds use a complete variant campaign.");
+    }
+    return schedule(seed, count / SEATS.length, VARIANT_BENCHMARK_VERSION);
+  }
   const seats = mode === "full" ? SEATS : FRIENDS_SEATS;
   if (pilotMode(protocol) !== mode || !/^[a-f0-9]{64}$/.test(seed) || !Number.isSafeInteger(count) ||
       count < seats.length || count > 30 || count % (mode === "full" ? 12 : seats.length) !== 0 ||
@@ -69,8 +77,11 @@ export function pilotSchedule(mode: PilotMode, seed: string, count: number, prot
   }).flat();
 }
 
-export const startPilot = (mode: PilotMode, seed: string): Match => mode === "full"
-  ? newFullMatch(seed) : newFriendsMatch(mode === "friends-full", seed);
+export function startPilot(mode: PilotMode, seed: string, competition = false): Match {
+  if (mode === "quick") return newQuickDraw(seed, true);
+  return mode === "full" ? newFullMatch(seed, competition, competition)
+    : newFriendsMatch(mode === "friends-full", seed, competition, competition);
+}
 
 function actionDescription(action: FriendsAction) {
   return "cards" in action ? { ...action, cards: action.cards.map(cardFace).sort() } : action;
@@ -87,15 +98,28 @@ export function pilotTurn(match: Match, turn: number) {
     recentTricks: tricks.slice(-4), options: options.map(actionDescription) } };
 }
 
-export function playPilot(match: Match, action: FriendsAction): Match {
-  if (isFriendsState(match)) return applyFriendsAction(match, match.active.actor, action).match;
+export function playPilot(match: Match, action: FriendsAction, timing?: DrawTiming): Match {
+  if (isFriendsState(match)) return applyFriendsAction(match, match.active.actor, action, timing).match;
   if (action.type === "call-friend") throw new Error("Four-player matches have fixed partners.");
-  return applyMatchAction(match, match.active.actor, action).match;
+  return applyMatchAction(match, match.active.actor, action, timing).match;
 }
 
-export function scorePilot(record: PilotRecord, previous?: ModelBoard): ModelBoard {
+export function replayPilotAction(match: Match, action: FriendsAction, elapsedMs?: number, fallback = false): Match {
+  if (elapsedMs !== undefined && (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs > turnMs(match))) {
+    throw new Error("Invalid pilot turn duration.");
+  }
+  if (elapsedMs !== undefined && isDrawTurn(activeTurn(match))) {
+    const timedOut = fallback && elapsedMs === turnMs(match);
+    return playPilot(match, timedOut ? { type: "pass" } : action, { elapsedMs, timedOut });
+  }
+  return playPilot(match, action);
+}
+
+export function scorePilot(record: PilotRecord, previous?: ModelBoard,
+  onOutcome?: (outcome: BenchmarkOutcome) => void): ModelBoard {
   const mode = pilotMode(record.protocol);
   if (!mode || !Array.isArray(record.matches)) throw new Error("Expected an archived format pilot.");
+  if (mode === "quick" && !record.competition) throw new Error("This protocol requires competition play.");
   const schedule = pilotSchedule(mode, record.seed, record.matches.length, record.protocol);
   const modelIds = schedule[0].models;
   const ratings = new Map((previous?.entries ?? []).map(entry => [entry.modelId, Math.round(entry.rating * 100)]));
@@ -106,12 +130,15 @@ export function scorePilot(record: PilotRecord, previous?: ModelBoard): ModelBoa
   const performance = Object.fromEntries(Object.entries(previous?.performance ?? {}).map(([id, samples]) => [id, [...samples]]));
   const pilot = { decisions: 0, fallbackTurns: 0, ...previous?.pilot };
   const prior = previous?.rounds ?? 0;
-  for (const [index, { picks, measurements }] of record.matches.entries()) {
+  for (const [index, { picks, measurements, turnDurationsMs }] of record.matches.entries()) {
     const { seed, models } = schedule[index];
     if (!Array.isArray(picks) || picks.length > MAX_PILOT_ACTIONS || measurements.length !== models.length) {
       throw new Error("Unexpected pilot match.");
     }
-    let match = startPilot(mode, seed);
+    if (record.competition && (!Array.isArray(turnDurationsMs) || turnDurationsMs.length !== picks.length)) {
+      throw new Error("Competition pilots require a duration for every turn.");
+    }
+    let match = startPilot(mode, seed, record.competition);
     const turns = models.map(() => 0);
     for (const [turn, pick] of picks.entries()) {
       if (match.result) throw new Error("Unexpected action after the pilot match finished.");
@@ -121,9 +148,10 @@ export function scorePilot(record: PilotRecord, previous?: ModelBoard): ModelBoa
       if (options.length > 1) pilot.decisions++;
       if (pick === -1) pilot.fallbackTurns++;
       else if (options.length > 1) turns[match.active.actor]++;
-      match = playPilot(match, action);
+      match = replayPilotAction(match, action, turnDurationsMs?.[turn], pick === -1);
     }
     if (!match.result) throw new Error("The pilot match is incomplete.");
+    if ("winningTeam" in match.result) onOutcome?.({ models, winningParity: match.result.winningTeam });
     const players = match.result.placements.map(({ seat, place }) => ({ id: models[seat], place, forfeited: false }));
     for (const { id, place, after } of ratingChanges(players, ratings)) {
       ratings.set(id, after);

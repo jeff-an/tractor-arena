@@ -10,7 +10,7 @@ import type { PilotRecord } from "./model-match-benchmark.js";
 import type { RoomMode } from "./room-state.js";
 
 const efforts = new Map(VARIANT_BENCHMARK_MODELS.map(model => [model.id, model.effort ?? BENCHMARK_REASONING_EFFORT]));
-const quickProtocols = [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION];
+const quickProtocols = [BENCHMARK_VERSION, EXPANDED_BENCHMARK_VERSION, VARIANT_BENCHMARK_VERSION, PILOT_PROTOCOLS.quick];
 
 async function latest(connection: Pick<pg.Pool, "query">, mode: RoomMode): Promise<ModelBoard | undefined> {
   const protocols = mode === "quick" ? quickProtocols : mode === "friends" ? FRIENDS_PROTOCOLS : [PILOT_PROTOCOLS[mode]];
@@ -78,14 +78,20 @@ async function replayArchive(pool: pg.Pool, operation: "backfill" | "preview" | 
   return transaction(pool, async client => {
     await client.query("SET LOCAL ROLE arena_owner");
     await client.query("LOCK TABLE arena.model_benchmarks IN SHARE ROW EXCLUSIVE MODE");
-    const { rows } = await client.query<{ seed: string; record: BenchmarkRecord; board: ModelBoard }>(
+    const { rows } = await client.query<{ seed: string; record: BenchmarkRecord | PilotRecord; board: ModelBoard }>(
       "SELECT seed, record, board FROM arena.model_benchmarks WHERE protocol = ANY($1::text[]) ORDER BY rounds", [quickProtocols]);
     let previous: ModelBoard | undefined;
     let updated = 0;
     let refitAt: number | undefined;
     const outcomes: BenchmarkOutcome[] = [];
     for (const row of rows) {
-      const { cost: _, ...scored } = scoreBenchmark(row.record, previous, outcome => outcomes.push(outcome));
+      const tally = (outcome: BenchmarkOutcome) => outcomes.push(outcome);
+      let scored: ModelBoard;
+      if ("matches" in row.record) scored = scorePilot(row.record, previous, tally);
+      else {
+        const { cost: _, ...board } = scoreBenchmark(row.record, previous, tally);
+        scored = board;
+      }
       const board = row.board.ratingRefit === "team-logistic-v1" ? refitBenchmarkRatings(scored, outcomes) : scored;
       if (board.ratingRefit) refitAt = board.rounds;
       if (!isDeepStrictEqual(publicBoard("quick", row.board), publicBoard("quick", board))) {
@@ -127,7 +133,7 @@ export async function publishModelBenchmark(pool: pg.Pool, record: BenchmarkReco
     }
     const previous = await latest(client, mode);
     let board: ModelBoard;
-    if ("matches" in record && mode !== "quick") {
+    if ("matches" in record && pilotMode(record.protocol)) {
       board = scorePilot(record, previous);
     } else {
       if (!("rounds" in record) || !Array.isArray(record.rounds) || !record.rounds.every(round => Array.isArray(round?.turnDurationsMs))) {

@@ -4,7 +4,7 @@ import { cardPoints, publicView, trickWinner } from "./game.js";
 import { activeTurn, isFriendsState, isFullState } from "./room-state.js";
 import type { DrawTiming } from "./draw.js";
 import type { EventKind, Room } from "./room-state.js";
-import type { Play, TableSeat } from "./game.js";
+import type { FailedThrow, Play, TableSeat } from "./game.js";
 
 type Game = NonNullable<Room["game"]>;
 export type MatchEvent = {
@@ -13,12 +13,14 @@ export type MatchEvent = {
   kind: EventKind;
   payload: {
     state?: Game;
-    action?: "declare" | "pass" | "play" | "call-friend";
+    action?: "declare" | "pass" | "play" | "call-friend" | "rule";
     requested?: number[];
     played?: number[];
     friend?: { face: string; occurrence: 1 | 2 };
     deadline?: string | null;
     drawTiming?: DrawTiming;
+    failedThrow?: FailedThrow;
+    option?: number;
   };
 };
 
@@ -38,6 +40,7 @@ function position(game: Game) {
     ...("friend" in visible ? { friend: visible.friend, defendingSeats: visible.defendingSeats } : {}),
     ...("draw" in visible && visible.draw ? { drawn: visible.draw.drawn, handSizes: visible.handSizes } : {}),
     ...("revealedKitty" in visible && visible.revealedKitty ? { revealedKitty: visible.revealedKitty } : {}),
+    ...("competition" in visible && visible.competition ? { competition: visible.competition } : {}),
   };
 }
 
@@ -71,6 +74,11 @@ export function replayEvents(previous: Game | null, rows: MatchEvent[]) {
       const friend = payload.friend;
       return { ...base, actor, action: "call-friend", friend: friend && { face: friend.face, occurrence: friend.occurrence } };
     }
+    if (payload.action === "rule" && turn.phase === "play" && turn.competition?.ruling) {
+      return { ...base, actor, action: "rule", option: payload.option, leadSeat: turn.competition.ruling.leader,
+        ...(payload.played?.length ? { cards: payload.played } : {}) };
+    }
+    if (payload.failedThrow && !payload.played?.length) return { ...base, actor, action: "play", failedThrow: payload.failedThrow };
     if (turn.phase !== "play" || !payload.played?.length) throw new Error("Replay is missing a played card.");
 
     // Only the cards that actually reached the trick are public, including when a throw was reduced.
@@ -81,6 +89,7 @@ export function replayEvents(previous: Game | null, rows: MatchEvent[]) {
     const recorded = (!result || after.result) && "tricks" in nextTurn ? nextTurn.tricks.at(-1) : undefined;
     const trick = plays.length !== turn.hands.length ? undefined : recorded ? { winner: recorded.winner, points: recorded.points }
       : { winner: trickWinner(plays, turn.trump), points: plays.flatMap((play) => play.cards).reduce((sum, card) => sum + cardPoints(card), 0) };
-    return { ...base, actor, action: "play", cards, trick, completedDeal: result };
+    return { ...base, actor, action: "play", cards, trick, completedDeal: result,
+      ...(payload.failedThrow ? { failedThrow: payload.failedThrow } : {}) };
   });
 }
