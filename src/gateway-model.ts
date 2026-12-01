@@ -165,7 +165,8 @@ export async function gatewayChoice(
       model,
       messages,
       providerOptions: { gateway: { caching: "auto", ...(gemini ? { order: ["vertex", "google"] } : {}) } },
-      ...(timed ? { reasoning: { effort: requestedEffort } } : { reasoning_effort: effort }),
+      // Gemini only acts on the final JSON, so skip returning its thinking text on the clock.
+      ...(timed ? { reasoning: { effort: requestedEffort, ...(gemini ? { exclude: true } : {}) } } : { reasoning_effort: effort }),
       max_completion_tokens: gatewayCompletionLimit(model, timed),
       response_format: { type: "json_schema", json_schema: { name: "tractor_action", strict: true,
         schema: { type: "object", properties: { option: { type: "integer" } },

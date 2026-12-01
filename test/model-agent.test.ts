@@ -134,6 +134,9 @@ test("timed turns use the requested model family and keep Luna High's effort", a
   served = "google/gemini-4-carbon";
   assert.equal((await request(served, "low")).index, 0);
   assert.equal(sent(2).reasoning.effort, "minimal");
+  assert.equal(sent(2).reasoning.exclude, true);
+  assert.equal(sent(0).reasoning.exclude, undefined);
+  assert.equal(sent(1).reasoning.exclude, undefined);
   await assert.rejects(request("openai/gpt-6-luna", "high"), /different model/);
 });
 
