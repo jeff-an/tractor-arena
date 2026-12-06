@@ -23,7 +23,7 @@ export const GATEWAY_COMPLETION_LIMIT = 2_048;
 export const TIMED_INFERENCE = "timed-v1";
 export const COMPACT_TIMED_INFERENCE = "timed-v2";
 type TimedInference = typeof TIMED_INFERENCE | typeof COMPACT_TIMED_INFERENCE;
-type ReasoningEffort = "minimal" | "low" | "high";
+type ReasoningEffort = "none" | "minimal" | "low" | "high";
 type BenchmarkModel = { id: string; name: string; lab: string; gatewayId?: string; effort?: ReasoningEffort };
 
 export const VARIANT_BENCHMARK_MODELS: readonly BenchmarkModel[] = [
