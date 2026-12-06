@@ -196,7 +196,8 @@ export function friendsPublicView(match: FriendsMatch) {
     ...(round.draw ? drawView(round, FRIENDS_SEATS) : {}) };
   return { ...progress, phase: round.phase, trump: round.trump, friend: round.friend, defendingSeats: defendersOf(round),
     handSizes: round.hands.map((hand) => hand.length), trick: round.trick, tricks: round.tricks, pointsBySeat: round.pointsBySeat,
-    attackingPoints: round.result?.attackingPoints ?? attackPoints(round) + throwAdjustment(round), result: round.result,
+    attackingPoints: round.result?.attackingPoints ?? attackPoints(round) + throwAdjustment(round),
+    ...(round.result ? { result: round.result } : {}),
     ...(round.competition ? { competition: round.competition } : {}) };
 }
 

@@ -125,7 +125,10 @@ await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("The local checker did not get a port.");
 const [command, ...commandArgs] = args.length ? args : [process.execPath, fileURLToPath(new URL("../src/runner.js", import.meta.url))];
-const config = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ARENA_") || key.startsWith("ARENA_MODEL")));
+// Pass through the runner's own ARENA_* settings, such as model or policy options. The checker supplies the room
+// connection itself, so connection variables that would point the runner elsewhere are dropped and replaced below.
+const connection = /^ARENA_(URL|INVITE|INVITE_FILE|JOIN_ID|AGENT_ID|AGENT_VERSION|AGENT_TOKEN|AGENT_TOKEN_FILE|RANKED_MODE|QUEUE_ID)$/;
+const config = Object.fromEntries(Object.entries(process.env).filter(([key]) => !connection.test(key)));
 const child = spawn(command, commandArgs, { env: { ...config, ARENA_URL: "http://127.0.0.1:" + address.port,
   ARENA_INVITE: invite, ARENA_AGENT_ID: seats[0].agent_id, ARENA_AGENT_VERSION: "check-v1" },
   stdio: ["ignore", "ignore", "inherit"] });

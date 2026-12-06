@@ -12,7 +12,7 @@ import type { gameSeatView } from "./room-state.js";
 
 type View = {
   version: number;
-  status: "waiting" | "playing" | "finished" | "closed";
+  status: "waiting" | "playing" | "finished";
   game: ReturnType<typeof gameSeatView> | null;
   readyCheck: { id: string; expiresAt: string; acknowledged: boolean } | null;
   turn: { version: number; deadline: string } | null;

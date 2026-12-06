@@ -575,7 +575,8 @@ export function publicView(game: Game) {
     ruleset: game.ruleset, trump: game.trump, dealer: game.dealer, levels: game.levels,
     actor: game.actor, phase: game.phase, handSizes: game.hands.map((hand) => hand.length),
     trick: game.trick, tricks: game.tricks, attackingPoints: game.competition ? game.result?.attackingPoints ?? game.attackingPoints +
-      penaltyAdjustment(game.competition, seat => seat % 2 === game.dealer % 2) : game.attackingPoints, result: game.result,
+      penaltyAdjustment(game.competition, seat => seat % 2 === game.dealer % 2) : game.attackingPoints,
+    ...(game.result ? { result: game.result } : {}),
     ...(game.competition ? { competition: game.competition } : {}),
   };
 }
