@@ -64,7 +64,12 @@ function sides(view: FactsView) {
   return { settled, defenders, attackers: settled ? seats.filter(seat => !defenders.includes(seat)) : [] };
 }
 
-export function tableFacts(view: FactsView, options: readonly Option[]): { facts?: Record<string, unknown>; optionNotes: OptionNote[] } {
+export type FactsExtra = { kitty?: readonly number[] };
+const KITTY_SIZE = 8;
+
+/** `extra.kitty` is the dealer's own buried cards; it is used only when the acting seat is the dealer. */
+export function tableFacts(view: FactsView, options: readonly Option[], extra: FactsExtra = {}):
+  { facts?: Record<string, unknown>; optionNotes: OptionNote[] } {
   const trump = view.trump;
   if (!trump || !["bury", "friend", "play"].includes(view.phase)) return { optionNotes: options.map(() => ({})) };
   const suit = (card: number): EffectiveSuit => effectiveSuit(card, trump);
@@ -75,9 +80,12 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
   const trick = view.trick ?? [];
   const exposed = (view.competition?.exposed ?? []).flatMap((cards, seat) => seat === view.seat ? [] : cards);
   const played = [...tricks.flatMap(({ plays }) => plays.flatMap(play => play.cards)), ...trick.flatMap(play => play.cards)];
-  const known = new Set([...hand, ...played, ...exposed]);
+  const kitty = view.seat === view.dealer && view.phase === "play" && extra.kitty?.length ? [...extra.kitty] : undefined;
+  const known = new Set([...hand, ...played, ...exposed, ...(kitty ?? [])]);
   const unseen = DECK.filter(card => !known.has(card));
-  const unseenSet = new Set(unseen);
+  // Cards exposed by a failed throw are public but still in their owner's hand, so they threaten like unseen cards.
+  const outstanding = [...unseen, ...exposed];
+  const outstandingSet = new Set(outstanding);
   const order = (cards: number[]) => [...cards].sort((a, b) => rank(b) - rank(a) || a - b);
   const suits: EffectiveSuit[] = ["trump", ...SUITS.filter(value => trump.suit !== value)];
 
@@ -90,10 +98,22 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
     }
   }
   const isVoid = (seat: number, value: EffectiveSuit) => voids.get(seat)?.has(value) ?? false;
+  // Following a lead that contains a pair, a seat must play a pair of the led suit if it holds one. Two or more
+  // cards of the led suit with no pair among them show the seat has no pair left in that suit.
+  const isPair = (cards: readonly number[]) => cards.some(card => cards.includes(twin(card)) && twin(card) !== card);
+  const noPairs = new Map<number, Set<EffectiveSuit>>();
+  for (const plays of [...tricks.map(({ plays }) => plays), trick]) {
+    if (!plays[0] || !isPair(plays[0].cards)) continue;
+    const led = suit(plays[0].cards[0]);
+    for (const { seat, cards } of plays.slice(1)) {
+      const inSuit = cards.filter(card => suit(card) === led);
+      if (inSuit.length >= 2 && !isPair(inSuit)) (noPairs.get(seat) ?? noPairs.set(seat, new Set()).get(seat)!).add(led);
+    }
+  }
 
-  const higherSingleUnseen = (card: number) => unseen.some(other => suit(other) === suit(card) && rank(other) > rank(card));
-  const higherPairUnseen = (card: number) => unseen.some(other => suit(other) === suit(card) && rank(other) > rank(card) &&
-    unseenSet.has(twin(other)));
+  const higherSingleUnseen = (card: number) => outstanding.some(other => suit(other) === suit(card) && rank(other) > rank(card));
+  const higherPairUnseen = (card: number) => outstanding.some(other => suit(other) === suit(card) && rank(other) > rank(card) &&
+    outstandingSet.has(twin(other)));
   // Each pair component must outrank every pair still out, and each single every single still out.
   const unbeatable = (cards: number[]) => cards.every(card => cards.includes(twin(card)) && twin(card) !== card
     ? !higherPairUnseen(card) : !higherSingleUnseen(card));
@@ -113,12 +133,17 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
   const unseenBySuit = Object.fromEntries(suits.map(value => {
     const cards = order(unseen.filter(card => suit(card) === value));
     const top = [...new Set(cards.slice(0, 4).map(cardFace))];
-    return [value, { count: cards.length, points: points(cards), highest: top.join(" ") }];
+    const pairs = order(outstanding.filter(card => suit(card) === value && card < twin(card) && outstandingSet.has(twin(card))));
+    return [value, { count: cards.length, points: points(cards), highest: top.join(" "),
+      pointCards: faces(cards.filter(card => cardPoints(card) > 0)), possiblePairs: faces(pairs) }];
   }));
   const bossSingles = order(hand.filter(card => !higherSingleUnseen(card)));
   const bossPairs = order(hand.filter(card => held.has(twin(card)) && card < twin(card) && !higherPairUnseen(card)));
 
   const capturedByAll = sum(tricks.map(({ points }) => points));
+  const wonBySeat = Object.fromEntries(Array.from({ length: seatCount(view) }, (_, seat) =>
+    ["s" + seat, sum(tricks.filter(({ winner }) => winner === seat).map(({ points }) => points))]));
+  const unseenPointValues = unseen.map(cardPoints).filter(value => value > 0).sort((a, b) => b - a);
   const attack = view.attackingPoints ?? 0;
   const facts: Record<string, unknown> = {
     role: defending ? "defender" : settled ? "attacker" : "attacker unless you are the called friend",
@@ -126,7 +151,8 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
     opponentSeats: opponents,
     ...(settled ? {} : { friendStatus: friendStatus(view, hand) }),
     score: { attackPoints: attack, attackNeeds: Math.max(0, ATTACK_TARGET - attack),
-      pointsNotYetCaptured: TOTAL_POINTS - capturedByAll, pointsInYourHand: points(hand) },
+      pointsNotYetCaptured: TOTAL_POINTS - capturedByAll, pointsInYourHand: points(hand), pointsUnseen: sum(unseenPointValues),
+      ...(view.phase === "play" ? { pointsWonBySeat: wonBySeat } : {}) },
     handBySuit: bySuit,
   };
   const total = seatCount(view);
@@ -143,8 +169,17 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
   if (view.phase === "play") {
     Object.assign(facts, {
       unseenBySuit,
-      unseenNote: "Unseen cards are in other hands or buried in the kitty.",
+      unseenNote: (kitty ? "Unseen cards are in other players' hands." : "Unseen cards are in other hands or buried in the kitty.") +
+        (exposed.length ? " Possible pairs also count exposed cards, which stay in their owner's hand." : ""),
       confirmedVoids: Object.fromEntries([...voids].sort(([a], [b]) => a - b).map(([seat, values]) => ["s" + seat, [...values]])),
+      noPairsLeft: Object.fromEntries([...noPairs].sort(([a], [b]) => a - b)
+        .map(([seat, values]) => ["s" + seat, [...values].filter(value => !isVoid(seat, value))])
+        .filter(([, values]) => values.length)),
+      kitty: kitty ? { cards: faces(order(kitty)), points: points(kitty),
+        note: "You buried these. If the attack wins the last trick, these points are multiplied (2x single, 4x pair, more for a tractor)." }
+        : { unknownCards: KITTY_SIZE, pointsAtMost: sum(unseenPointValues.slice(0, KITTY_SIZE)),
+          pointsExpected: unseen.length ? Math.round(sum(unseenPointValues) * KITTY_SIZE / unseen.length) : 0,
+          note: "Buried by the dealer and multiplied if the attack wins the last trick. Expected assumes unseen cards are spread evenly." },
       sureWinners: { singles: faces(bossSingles.filter(card => !bossPairs.includes(card) && !bossPairs.includes(twin(card)))),
         pairs: faces(bossPairs) },
     });
@@ -184,8 +219,9 @@ export function tableFacts(view: FactsView, options: readonly Option[]): { facts
 type Described = Record<string, unknown>;
 
 /** Trick history, facts and option notes for a model observation. Replaces a truncated recentTricks list. */
-export function modelTableContext<T extends Option>(view: FactsView, options: readonly T[], describe: (option: T) => Described) {
-  const { facts, optionNotes } = tableFacts(view, options);
+export function modelTableContext<T extends Option>(view: FactsView, options: readonly T[], describe: (option: T) => Described,
+  extra: FactsExtra = {}) {
+  const { facts, optionNotes } = tableFacts(view, options, extra);
   return {
     tricks: trickLog(view.tricks ?? []),
     ...(facts ? { facts } : {}),

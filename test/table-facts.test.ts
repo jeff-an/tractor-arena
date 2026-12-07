@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardFace, deal, effectiveSuit, houseMove, playCards, seatView, strength, trickWinner } from "../src/game.js";
+import { cardFace, cardPoints, deal, effectiveSuit, houseMove, playCards, seatView, strength, trickWinner } from "../src/game.js";
 import type { TableSeat } from "../src/game.js";
 import { applyFriendsAction, chooseFriendsAction, friendsSeatView, newFriendsMatch } from "../src/finding-friends.js";
 import type { FriendSeat, FriendsMatch } from "../src/finding-friends.js";
 import { modelOptions } from "../src/model-agent.js";
+import { applyMatchAction, chooseMatchAction, matchSeatView, newQuickDraw } from "../src/full-match.js";
+import type { FullMatch } from "../src/full-match.js";
+import type { Game } from "../src/game.js";
+import { practiceBotMove } from "../src/practice-bot.js";
 import { modelTableContext, tableFacts, trickLog } from "../src/table-facts.js";
 import type { FactsView } from "../src/table-facts.js";
 
@@ -13,11 +17,34 @@ type Table = { trump: Parameters<typeof effectiveSuit>[1]; hands: number[][]; ki
 
 // Check every claim the facts make against the hidden hands the engine knows.
 function checkClaims(view: FactsView, table: Table, options: { type: string; cards?: number[] }[]) {
-  const { facts, optionNotes } = tableFacts(view, options);
-  assert.ok(facts);
   const { trump, hands, kitty, trick } = table;
+  const dealer = view.seat === view.dealer;
+  const { facts, optionNotes } = tableFacts(view, options, { kitty });
+  assert.ok(facts);
   const suit = (card: number) => effectiveSuit(card, trump);
-  const elsewhere = hands.flatMap((hand, seat) => seat === view.seat ? [] : hand).concat(kitty);
+  const elsewhere = hands.flatMap((hand, seat) => seat === view.seat ? [] : hand).concat(dealer ? [] : kitty);
+  const twin = (card: number) => (card + 54) % 108;
+  const kittyPoints = kitty.reduce((total, card) => total + cardPoints(card), 0);
+
+  const known = facts.kitty as { cards?: string; points?: number; pointsAtMost?: number };
+  if (dealer) assert.equal(known.points, kittyPoints, "the dealer's kitty points are exact");
+  else assert.ok(known.pointsAtMost! >= kittyPoints, `kitty holds ${kittyPoints}, above the stated maximum ${known.pointsAtMost}`);
+  const score = facts.score as { pointsWonBySeat: Record<string, number>; pointsNotYetCaptured: number };
+  assert.equal(Object.values(score.pointsWonBySeat).reduce((a, b) => a + b, 0), 200 - score.pointsNotYetCaptured);
+
+  const noPairs = facts.noPairsLeft as Record<string, string[]>;
+  for (const [seat, values] of Object.entries(noPairs)) {
+    const cards = hands[Number(seat.slice(1))];
+    for (const value of values) {
+      assert.ok(!cards.some(card => suit(card) === value && cards.includes(twin(card))), `${seat} still holds a ${value} pair`);
+    }
+  }
+  const possible = facts.unseenBySuit as Record<string, { possiblePairs: string }>;
+  for (const place of [...hands.filter((_, seat) => seat !== view.seat), ...(dealer ? [] : [kitty])]) {
+    for (const card of place.filter(card => card < twin(card) && place.includes(twin(card)))) {
+      assert.ok(possible[suit(card)].possiblePairs.split(" ").includes(cardFace(card)), `${cardFace(card)} pair is held but not listed`);
+    }
+  }
 
   const voids = facts.confirmedVoids as Record<string, string[]> | undefined;
   for (const [seat, values] of Object.entries(voids ?? {})) {
@@ -67,7 +94,7 @@ function checkClaims(view: FactsView, table: Table, options: { type: string; car
 }
 
 test("table facts never contradict the hidden hands in four-player deals", () => {
-  for (let index = 0; index < 60; index++) {
+  for (let index = 0; index < 80; index++) {
     let game = deal("table-facts:" + index);
     while (game.phase !== "finished") {
       const reference = houseMove(game);
@@ -76,9 +103,35 @@ test("table facts never contradict the hidden hands in four-player deals", () =>
         const options = modelOptions(view, { type: "play", cards: reference });
         checkClaims(view, game, options);
       }
-      game = playCards(game, game.actor, reference).game;
+      // The practice bot leads pairs and tractors, which exercises the no-pair inference.
+      const cards = game.phase === "play" ? practiceBotMove(seatView(game, game.actor), reference) : reference;
+      game = playCards(game, game.actor, cards).game;
     }
   }
+});
+
+test("table facts hold under competition rules, where failed throws expose cards", () => {
+  let exposures = 0;
+  for (let index = 0; index < 60; index++) {
+    let match: FullMatch = newQuickDraw("table-facts-competition:" + index, true);
+    while (!match.result) {
+      const view = matchSeatView(match, match.active.actor);
+      let action = chooseMatchAction(view);
+      if (match.active.phase === "play" && !match.active.competition?.ruling && action.type === "play") {
+        const game = match.active as Game;
+        checkClaims(seatView(game, game.actor), game, modelOptions(view, action));
+        exposures += Number(game.competition?.exposed.some(cards => cards.length) ?? false);
+        // On alternate deals, throw a whole side suit at once. Most such throws fail and expose cards.
+        const hand = game.hands[game.actor];
+        const sideSuits = ["C", "D", "H", "S"].map(value => hand.filter(card => effectiveSuit(card, game.trump) === value));
+        const longest = sideSuits.reduce((a, b) => b.length > a.length ? b : a);
+        action = !game.trick.length && index % 2 && longest.length >= 3 && longest.length < hand.length ? { type: "play", cards: longest }
+          : { type: "play", cards: practiceBotMove(seatView(game, game.actor), action.cards) };
+      }
+      match = applyMatchAction(match, match.active.actor, action).match;
+    }
+  }
+  assert.ok(exposures > 0, "no failed throw exposed cards, so the competition path went untested");
 });
 
 test("table facts never contradict the hidden hands in Finding Friends deals", () => {
