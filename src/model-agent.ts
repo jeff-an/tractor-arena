@@ -9,6 +9,7 @@ import { BENCHMARK_RULES, cachedRules, COMPACT_TIMED_INFERENCE, FRIENDS_BENCHMAR
 import { appendModelTurn, CONVERSATION_GUIDE, usesModelConversation } from "./model-conversation.js";
 import type { ConversationTurn, ModelConversation } from "./model-conversation.js";
 import type { gameSeatView } from "./room-state.js";
+import { modelTableContext } from "./table-facts.js";
 
 type View = ReturnType<typeof gameSeatView>;
 type CardGroup = { cards: number[] };
@@ -186,8 +187,7 @@ export class ModelAgent {
         const { hand, ...visible } = view;
         const { tricks, ...current } = "tricks" in visible ? visible : { ...visible, tricks: [] };
         const { completedDeals: _, ...position } = "completedDeals" in current ? current : { ...current, completedDeals: [] };
-        const input = { position, hand: hand.map(card => card.face), recentTricks: tricks.slice(-3),
-          options: options.map(describe) };
+        const input = { position, hand: hand.map(card => card.face), ...modelTableContext(view, options, describe) };
         const signal = AbortSignal.timeout(timeout);
         const rules = isFriendsView(view) ? FRIENDS_BENCHMARK_RULES : BENCHMARK_RULES;
         const round = [gameNumber, view.ruleset, "deal" in view ? view.deal : 1, view.seat].join(":");

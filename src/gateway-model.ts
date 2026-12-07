@@ -43,7 +43,20 @@ export const BENCHMARK_RULES = `Play a four-player Tractor (Sheng Ji) round. Sea
 Two decks are used. The jokers, all cards of the current level, and the named trump suit are trumps. From high to low: high joker (HJ), low joker (LJ), the level in the trump suit, the other level cards (equal), then the other cards of the trump suit. Normal ranks run from 2 to ace, skipping the level within each suit.
 A lead is one suit: a single, a pair of identical cards, or a tractor of consecutive pairs. Follow with the same number of cards. Use as much of the led suit as you hold and match tractors and pairs as closely as possible. A higher matching pattern in the led suit, or a matching pattern played entirely in trump, wins. The winner leads next.
 Fives are worth 5; tens and kings are worth 10. The attackers collect points in tricks they win. An attacking win on the final trick adds the buried points multiplied by the winning pattern (2 for a single, 4 for a pair, 6 for two pairs in a tractor). Attackers win the round at 80 or more points; otherwise defenders win.
-Card faces use C, D, H, S for clubs, diamonds, hearts, and spades. Seat numbers and option indexes start at zero. Return the index of one listed option.`;
+Card faces use C, D, H, S for clubs, diamonds, hearts, and spades. Seat numbers and option indexes start at zero. Return the index of one listed option.
+Arena facts. During play the position includes "tricks" (every completed trick of this deal, in order) and "facts", which the arena computes exactly from your hand and public play: your role, partner and opponent seats, the score and how many points the attack still needs, your hand grouped by effective suit, unseen cards per suit (held by other players or buried), confirmed voids by seat, your sure winners (no higher card or pair is unseen), and the current trick's winner and points. Play options carry notes: points in the play, trumps used, pairs broken, winsTrickNow, certainToWin (no later opponent can beat it), noHigherUnseen for a lead, and ruffRiskSeats (opponents known to be void in that suit who may still hold trumps). Trust the facts instead of recounting.
+Strategy. Points decide the round, so every trick is about who collects the fives, tens and kings.
+- Following: if your partner is winning and certain or likely to stay ahead, add points. If an opponent is winning and you cannot win, play your lowest non-point cards. Win a trick when it holds points or when you have a good lead to make next.
+- Leading early: cash aces and other sure winners in side suits before opponents become void and can trump them. Lead pairs and tractors early so other leads do not break them up.
+- Do not lead a side suit where an opponent is void and still has trumps. Lead a suit where your partner is void so they can trump or shed low cards.
+- To pass the lead to your partner, lead a low card in a suit they are strong in, or a low trump when they hold high trumps.
+- Defenders usually draw trumps once they control them, to protect point cards; attackers keep trumps to ruff point tricks.
+- Throw (lead several components) only when every component is a sure winner; a failed throw costs a penalty.
+- Keep strong trumps, especially trump pairs and tractors, for the final tricks: winning the last trick multiplies the kitty's points.
+- When discarding, shed low cards first and avoid breaking pairs; keep point cards out of tricks the opponents will win.
+- Burying (dealer): void one or two short side suits so you can trump them. Bury point cards only if your trumps are strong enough to win the last trick.
+- Declaring: declare a suit where you already hold many cards and pairs; long trumps win rounds.
+- Finding Friends: as dealer, call a high side card you do not hold (often an ace) so a strong hand joins you. Until the friend is revealed, watch who plays the called card; as the friend, help the dealer.`;
 
 export const FRIENDS_BENCHMARK_RULES = BENCHMARK_RULES.replace(/^.*\n/,
   "Play five-player Tractor (Sheng Ji), Finding Friends. Seats play clockwise. " +
